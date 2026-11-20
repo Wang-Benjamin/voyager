@@ -1,0 +1,243 @@
+import { beforeAll, afterAll, describe, expect, it } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { NextRequest } from "next/server";
+import { GET, POST, PATCH, DELETE } from "@/app/api/[...path]/route";
+import { defaultTripInput, makeDemoTrip } from "@/lib/domain/demo";
+import { type Plan } from "@/lib/domain/schema";
+import { toItinerary } from "@/lib/domain/itinerary";
+
+let directory: string;
+let owner = "";
+let viewer = "";
+let editor = "";
+let plan: Plan;
+function request(
+  path: string,
+  method = "GET",
+  payload?: unknown,
+  cookie = "",
+  origin = "http://localhost:3000",
+) {
+  const req = new NextRequest(`http://localhost:3000/api/${path}`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      Origin: origin,
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
+  return ({ GET, POST, PATCH, DELETE } as Record<string, typeof GET>)[method](req);
+}
+async function account(username: string) {
+  const response = await request("auth", "POST", {
+    email: `${username}@example.test`,
+    username,
+    password: "Local-test-12345",
+  });
+  expect(response.status).toBe(200);
+  return response.headers.get("set-cookie")!.split(";")[0];
+}
+beforeAll(async () => {
+  directory = await mkdtemp(join(tmpdir(), "voyager-api-"));
+  process.env.APP_MODE = "demo";
+  process.env.DEMO_DATA_DIR = directory;
+  process.env.SESSION_SECRET = "test-only-session-secret-at-least-32-characters";
+  owner = await account("OwnerTest");
+  viewer = await account("ViewerTest");
+  editor = await account("EditorTest");
+});
+afterAll(async () => {
+  await rm(directory, { recursive: true, force: true });
+});
+describe("authenticated plan boundaries", () => {
+  it("rejects guest persistence, cross-origin mutation, and unexpected ownership fields", async () => {
+    const trip = makeDemoTrip(defaultTripInput())!;
+    expect(
+      (await request("plans", "POST", { itinerary: trip, mutationId: randomUUID() })).status,
+    ).toBe(401);
+    expect(
+      (
+        await request(
+          "plans",
+          "POST",
+          { itinerary: trip, mutationId: randomUUID() },
+          owner,
+          "https://attacker.test",
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(
+          "plans",
+          "POST",
+          { itinerary: { ...trip, ownerId: "attacker" }, mutationId: randomUUID() },
+          owner,
+        )
+      ).status,
+    ).toBe(400);
+  });
+  it("saves idempotently and hides plans from uninvited accounts", async () => {
+    const payload = { itinerary: makeDemoTrip(defaultTripInput())!, mutationId: randomUUID() };
+    const first = await request("plans", "POST", payload, owner);
+    expect(first.status).toBe(201);
+    plan = (await first.json()).plan;
+    const second = await request("plans", "POST", payload, owner);
+    expect((await second.json()).plan.id).toBe(plan.id);
+    expect((await request(`plans/${plan.id}`, "GET", undefined, viewer)).status).toBe(404);
+  });
+  it("grants roles while preventing viewers from writing or editors from sharing", async () => {
+    const invite = await request(
+      `plans/${plan.id}/access`,
+      "PATCH",
+      {
+        username: "ViewerTest",
+        role: "viewer",
+        expectedRevision: plan.revision,
+        mutationId: randomUUID(),
+      },
+      owner,
+    );
+    expect(invite.status).toBe(200);
+    plan = (await invite.json()).plan;
+    expect((await request(`plans/${plan.id}`, "GET", undefined, viewer)).status).toBe(200);
+    expect(
+      (
+        await request(
+          `plans/${plan.id}`,
+          "PATCH",
+          {
+            itinerary: toItinerary(plan),
+            expectedRevision: plan.revision,
+            mutationId: randomUUID(),
+          },
+          viewer,
+        )
+      ).status,
+    ).toBe(403);
+    const grant = await request(
+      `plans/${plan.id}/access`,
+      "PATCH",
+      {
+        username: "EditorTest",
+        role: "editor",
+        expectedRevision: plan.revision,
+        mutationId: randomUUID(),
+      },
+      owner,
+    );
+    plan = (await grant.json()).plan;
+    expect((await request(`plans/${plan.id}/links`, "POST", {}, editor)).status).toBe(403);
+    expect(
+      (
+        await request(
+          `plans/${plan.id}`,
+          "DELETE",
+          { expectedRevision: plan.revision, mutationId: randomUUID() },
+          editor,
+        )
+      ).status,
+    ).toBe(403);
+  });
+  it("accepts one concurrent edit, rejects the stale edit, and replays the winner safely", async () => {
+    const base = toItinerary(plan);
+    const first = {
+      itinerary: { ...base, title: "First concurrent title" },
+      expectedRevision: plan.revision,
+      mutationId: randomUUID(),
+    };
+    const second = {
+      itinerary: { ...base, title: "Second concurrent title" },
+      expectedRevision: plan.revision,
+      mutationId: randomUUID(),
+    };
+    const [a, b] = await Promise.all([
+      request(`plans/${plan.id}`, "PATCH", first, owner),
+      request(`plans/${plan.id}`, "PATCH", second, editor),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    const winner = a.status === 200 ? first : second;
+    const cookie = a.status === 200 ? owner : editor;
+    const replay = await request(`plans/${plan.id}`, "PATCH", winner, cookie);
+    expect(replay.status).toBe(200);
+    const saved = (await replay.json()).plan;
+    expect(saved.revision).toBe(plan.revision + 1);
+    expect(saved.title).toBe(winner.itinerary.title);
+    expect(
+      (
+        await request(
+          "planner/revise",
+          "POST",
+          {
+            itinerary: base,
+            dayIds: [base.days[0].id],
+            feedback: "More museums please",
+          },
+          owner,
+        )
+      ).status,
+    ).toBe(409);
+    plan = saved;
+  });
+  it("redacts private planning notes and revokes existing public links", async () => {
+    const response = await request(`plans/${plan.id}/links`, "POST", {}, owner);
+    const { token } = await response.json();
+    const view = await request("shares/read", "POST", { token });
+    expect(view.status).toBe(200);
+    const shared = (await view.json()).itinerary;
+    expect(shared).not.toHaveProperty("members");
+    expect(shared).not.toHaveProperty("ownerId");
+    expect(shared.input.notes).toBe("");
+    expect((await request(`plans/${plan.id}/links`, "DELETE", { all: true }, owner)).status).toBe(
+      200,
+    );
+    expect((await request("shares/read", "POST", { token })).status).toBe(404);
+    plan = (await (await request(`plans/${plan.id}`, "GET", undefined, owner)).json()).plan;
+  });
+  it("revokes collaborators and deletes only with the current owner revision", async () => {
+    const memberId = Object.values(plan.members).find(
+      (member) => member.username === "EditorTest",
+    )!.uid;
+    expect((await request("profile", "PATCH", { username: "RenamedEditor" }, editor)).status).toBe(
+      200,
+    );
+    const revoke = await request(
+      `plans/${plan.id}/access`,
+      "PATCH",
+      {
+        memberId,
+        role: "remove",
+        expectedRevision: plan.revision,
+        mutationId: randomUUID(),
+      },
+      owner,
+    );
+    plan = (await revoke.json()).plan;
+    expect((await request(`plans/${plan.id}`, "GET", undefined, editor)).status).toBe(404);
+    expect(
+      (
+        await request(
+          `plans/${plan.id}`,
+          "DELETE",
+          { expectedRevision: plan.revision - 1, mutationId: randomUUID() },
+          owner,
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await request(
+          `plans/${plan.id}`,
+          "DELETE",
+          { expectedRevision: plan.revision, mutationId: randomUUID() },
+          owner,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await request(`plans/${plan.id}`, "GET", undefined, owner)).status).toBe(404);
+  });
+});

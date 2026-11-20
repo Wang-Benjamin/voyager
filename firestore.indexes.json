@@ -1,0 +1,17 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "plans",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "memberIds", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": [
+    { "collectionGroup": "plans", "fieldPath": "days", "indexes": [] },
+    { "collectionGroup": "plans", "fieldPath": "input", "indexes": [] },
+    { "collectionGroup": "plans", "fieldPath": "receipts", "indexes": [] }
+  ]
+}

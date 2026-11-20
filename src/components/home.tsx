@@ -1,0 +1,53 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import dynamic from "next/dynamic";
+import { itinerarySchema, type Itinerary } from "@/lib/domain/schema";
+import { TripForm } from "./trip-form";
+import { Spinner } from "./ui";
+
+const TripWorkspace = dynamic(
+  () => import("./trip-workspace").then((module) => module.TripWorkspace),
+  {
+    loading: () => (
+      <div className="page page-loading">
+        <Spinner label="Opening itinerary" />
+      </div>
+    ),
+  },
+);
+
+export function Home() {
+  const search = useSearchParams();
+  const [draft, setDraft] = useState<Itinerary | null>(null);
+  const [ready, setReady] = useState(false);
+  const startNew = search.get("new") === "1";
+  useEffect(() => {
+    setReady(false);
+    if (startNew) {
+      setDraft(null);
+      setReady(true);
+      return;
+    }
+    try {
+      const stored = sessionStorage.getItem("voyager:draft:v1");
+      setDraft(stored ? itinerarySchema.parse(JSON.parse(stored)) : null);
+    } catch {
+      sessionStorage.removeItem("voyager:draft:v1");
+      setDraft(null);
+    }
+    setReady(true);
+  }, [startNew]);
+  const changed = useCallback((trip: Itinerary) => setDraft(trip), []);
+  if (!ready)
+    return (
+      <div className="page page-loading">
+        <Spinner label="Opening your planner" />
+      </div>
+    );
+  return draft ? (
+    <TripWorkspace key={draft.id} initial={draft} onDraftChange={changed} />
+  ) : (
+    <TripForm onGenerated={setDraft} />
+  );
+}

@@ -1,0 +1,71 @@
+# UX contract
+
+## Product context
+
+Travelers plan and revise daily itineraries. English UI; Gregorian date-only trip dates; destination-local times. Accessibility target: WCAG 2.2 AA. Runtime behavior must follow the approved implementation plan and the avatar simplification requested on 2026-11-19.
+
+## Business-context sources
+
+| Domain                                       | Source                                         | Type                                               | Reviewed   |
+| -------------------------------------------- | ---------------------------------------------- | -------------------------------------------------- | ---------- |
+| Permissions, saving, deletion, collaboration | `docs/architecture.md`                         | Domain contract derived from UC-01–11 and BR-01–09 | 2026-11-19 |
+| Billing and retention                        | `docs/setup.md`                                | Operator setup and provider constraints            | 2026-11-19 |
+| Account avatar                               | Current user request, reflected in `DESIGN.md` | Explicit product decision                          | 2026-11-19 |
+
+## Visual contract
+
+`DESIGN.md` mirrors canonical `src/app/globals.css` tokens. Shared UI uses these variables. Light theme only; reduced motion and system forced-colors are supported.
+
+## Canonical UI Map
+
+| Capability     | Canonical owner                        | Source of truth        | Allowed variants                              | Verification             |
+| -------------- | -------------------------------------- | ---------------------- | --------------------------------------------- | ------------------------ |
+| Select/Listbox | `AppSelect` in `src/components/ui.tsx` | DESIGN + this contract | authored Radix                                | browser keyboard + popup |
+| Date           | shared `Input`                         | this contract          | native date/time popup intentionally accepted | browser form flow        |
+| Form           | `Field`, shared Zod schemas            | domain schemas         | create/edit                                   | unit + E2E               |
+| Scrollbar      | global CSS                             | DESIGN.md              | global                                        | browser computed style   |
+| Toast          | `Notifications` provider               | this contract          | success/error/info                            | live region + E2E        |
+| CRUD           | API client + planner hook              | architecture contract  | explicit save/confirm                         | E2E                      |
+
+## Component behavior
+
+Semantic buttons and links, visible keyboard focus, hover and pressed feedback, stable busy dimensions. Disabled controls explain the reason when needed. Passwords start masked with an accessible reveal button. Fields have associated labels, text errors, and first-invalid focus. Forms use noValidate. Textareas do not resize manually.
+
+## Dataset navigation
+
+Saved trips are bounded to the latest 100 accessible plans, sorted by update time, and filtered locally. The query is transient account-specific state and deliberately kept out of URLs. Empty, no-results, loading, and retry states are distinct. Lists use native document scrolling.
+
+## Flow ledger
+
+| Operation    | Pending                          | Success                        | Failure recovery                          | Source                    |
+| ------------ | -------------------------------- | ------------------------------ | ----------------------------------------- | ------------------------- |
+| Generate     | disable submit, spinner          | open new draft                 | retain form and readable error            | architecture: planning    |
+| Save/edit    | disable duplicate mutation       | retain trip and announce saved | retain local edit, retry same mutation ID | architecture: persistence |
+| AI revise    | retain trip, show progress       | preview selected days          | retain original and feedback              | architecture: proposals   |
+| Delete       | named confirmation, cancel first | return to saved trips          | keep confirmation and error               | architecture: permissions |
+| Share/access | explicit permission choice       | show current access/link       | preserve form; refresh conflicts          | architecture: sharing     |
+| Cancel       | no request                       | restore previous view          | n/a                                       | approved plan             |
+
+## Navigation and responsive behavior
+
+Home, saved trips, account, trip, and share pages have descriptive titles. Route errors retain navigation and a return action. Modal dialogs use Radix focus trapping and restoration. Day navigation uses buttons with aria-pressed. Timeline/map stack on narrow screens. Important text wraps rather than disappearing.
+
+## Overlays and feedback
+
+Radix Dialog is the only modal primitive. Delete requires explicit confirmation. Sharing form submission explicitly confirms the selected permission; revocation is labeled with its consequence. Notifications use a shared polite live region; field errors remain inline. Z-index: header 20, select/menu 60, dialog 80, notification 100. Drafts persist in sessionStorage; unsynced saved edits remain available for retry or discard. Real page unload uses beforeunload only when work could be lost.
+
+## Async and resilience
+
+Saved edits are pessimistic with a locally retained draft. Every commit has an idempotency key and expected revision. On conflict, retain local work and offer loading the newest saved version; no silent overwrite. Abort stale map/detail requests. Shared pages poll only while visible; authenticated connected mode uses Firestore listeners. Local edits are never replaced by incoming snapshots while a save or recovery is pending. Authorization failure stops mutation and prompts reauthentication. All requests have bounded timeouts.
+
+## Validation
+
+Zod owns domain validation; React Hook Form adapts fields. Validate on submit, preserve values, focus the first error, and map server errors to fields. Use noValidate and disable duplicate submits. Do not persist passwords, tokens, share capabilities, or raw provider data in browser storage. Firebase SDK owns Firebase auth persistence.
+
+## Permission and clipboard
+
+Viewer routes omit editing controls and show view-only state. Owners alone see sharing/deletion controls. Clipboard copy reports success only after completion, with a selectable link fallback. Public links use fragments so tokens are excluded from server URLs and referrers.
+
+## Verification
+
+Run typecheck, lint, unit/API tests, production build, E2E, and the premium static audit. Compare planner, itinerary, account, and sharing UI at desktop and narrow widths. E2E covers CRUD, review/cancel, permission denial, revocation, and concurrency. Live services stay disconnected during implementation.

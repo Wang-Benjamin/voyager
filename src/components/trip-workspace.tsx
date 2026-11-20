@@ -1,0 +1,888 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
+import { arrayMove } from "@dnd-kit/sortable";
+import {
+  Bookmark,
+  Share2,
+  CalendarDays,
+  Users,
+  Sparkles,
+  ArrowRight,
+  Check,
+  Wallet,
+  AlertTriangle,
+  ChevronDown,
+  Pencil,
+  LockKeyhole,
+  Copy,
+  WifiOff,
+} from "lucide-react";
+import {
+  type Activity,
+  type Itinerary,
+  type Plan,
+  type RevisionResult,
+  type RouteResult,
+  itinerarySchema,
+} from "@/lib/domain/schema";
+import {
+  toItinerary,
+  totals,
+  money,
+  localDate,
+  warnings,
+  mergeProposal,
+  reflowDay,
+} from "@/lib/domain/itinerary";
+import { api, ApiError, readableError } from "@/lib/client/api";
+import { useSession, useNotify } from "./providers";
+import { Button, AppSelect, Input, Modal, ErrorNotice, ConfirmDialog } from "./ui";
+import { Timeline } from "./timeline";
+import { MapPanel } from "./map-panel";
+const AuthDialog = dynamic(() => import("./auth-dialog").then((module) => module.AuthDialog), {
+  loading: () => null,
+});
+const ActivityDetails = dynamic(
+  () => import("./activity-details").then((module) => module.ActivityDetails),
+  { loading: () => null },
+);
+const ActivityEditor = dynamic(
+  () => import("./activity-editor").then((module) => module.ActivityEditor),
+  { loading: () => null },
+);
+const ProposalDialog = dynamic(
+  () => import("./proposal-dialog").then((module) => module.ProposalDialog),
+  { loading: () => null },
+);
+const SharingDialog = dynamic(
+  () => import("./sharing-dialog").then((module) => module.SharingDialog),
+  { loading: () => null },
+);
+
+type Proposal = Extract<RevisionResult, { kind: "proposal" }> & { manual?: boolean };
+type Pending = { itinerary: Itinerary; expectedRevision: number; mutationId: string };
+const DRAFT_KEY = "voyager:draft:v1";
+const PENDING_KEY = "voyager:pending:v1";
+export function TripWorkspace({
+  initial,
+  savedPlan,
+  readOnly = false,
+  onDraftChange,
+  subscribe = true,
+}: {
+  initial: Itinerary;
+  savedPlan?: Plan;
+  readOnly?: boolean;
+  onDraftChange?: (trip: Itinerary) => void;
+  subscribe?: boolean;
+}) {
+  const router = useRouter();
+  const session = useSession();
+  const notify = useNotify();
+  const [trip, setTrip] = useState(() => toItinerary(initial));
+  const [plan, setPlan] = useState<Plan | null>(savedPlan ?? null);
+  const [dayIndex, setDayIndex] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [revising, setRevising] = useState(false);
+  const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [scope, setScope] = useState("current");
+  const [selectedDays, setSelectedDays] = useState<string[]>([]);
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [proposalError, setProposalError] = useState("");
+  const [detail, setDetail] = useState<Activity | null>(null);
+  const [editor, setEditor] = useState<{ activity?: Activity; dayId: string } | null>(null);
+  const [remove, setRemove] = useState<Activity | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [newTitle, setNewTitle] = useState(initial.title);
+  const [route, setRoute] = useState<RouteResult | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [remote, setRemote] = useState<Plan | null>(null);
+  const [conflictOpen, setConflictOpen] = useState(false);
+  const latest = useRef({ trip, plan, pending, busy });
+  latest.current = { trip, plan, pending, busy };
+  const createId = useRef(crypto.randomUUID());
+  const previousProfile = useRef(session.profile?.uid);
+  const role = plan && session.profile ? plan.members[session.profile.uid]?.role : null;
+  const editable = !readOnly && (!plan || role === "owner" || role === "editor");
+  const locked = busy || revising || Boolean(pending);
+  const day = trip.days[Math.min(dayIndex, trip.days.length - 1)];
+  const cost = totals(trip);
+  const issues = warnings(trip, route?.legs);
+  const routeChanged = useCallback((value: RouteResult | null) => setRoute(value), []);
+  const planId = plan?.id;
+  useEffect(() => {
+    document.title = `${trip.title} · Voyager`;
+  }, [trip.title]);
+
+  const receive = useCallback((incoming: Plan) => {
+    const current = latest.current;
+    if (incoming.revision <= (current.plan?.revision ?? 0)) return;
+    if (current.pending && incoming.receipts.includes(current.pending.mutationId)) return;
+    if (current.pending || current.busy) {
+      setRemote(incoming);
+      return;
+    }
+    setPlan(incoming);
+    setTrip(toItinerary(incoming));
+  }, []);
+  useEffect(() => {
+    if (!planId || readOnly || !subscribe) return;
+    let unsubscribe: (() => void) | undefined;
+    let active = true;
+    let polling = false;
+    const id = planId;
+    async function poll() {
+      if (!active || polling || document.hidden) return;
+      polling = true;
+      try {
+        const result = await api<{ plan: Plan }>(`plans/${id}`);
+        if (active) receive(result.plan);
+      } catch (error) {
+        if (active && error instanceof ApiError && [401, 403, 404].includes(error.status))
+          setError(error.message);
+      } finally {
+        polling = false;
+      }
+    }
+    if (session.mode === "connected") {
+      void Promise.all([import("@/lib/client/firestore"), import("firebase/firestore")])
+        .then(([client, firestore]) => {
+          if (active)
+            unsubscribe = firestore.onSnapshot(
+              firestore.doc(client.firebaseDatabase(), "plans", id),
+              (snapshot) => {
+                if (!active) return;
+                if (snapshot.exists()) receive(snapshot.data() as Plan);
+                else setError("This trip was deleted or is no longer available.");
+              },
+              () => {
+                if (active)
+                  setError(
+                    "Live updates paused. Your current work is kept here. Reopen the trip to check your access.",
+                  );
+              },
+            );
+        })
+        .catch((error) => {
+          if (active) setError(readableError(error));
+        });
+    }
+    const timer = session.mode === "demo" ? setInterval(() => void poll(), 4000) : null;
+    const focus = () => void poll();
+    window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", focus);
+    return () => {
+      active = false;
+      unsubscribe?.();
+      if (timer) clearInterval(timer);
+      window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", focus);
+    };
+  }, [planId, readOnly, subscribe, session.mode, receive]);
+  useEffect(() => {
+    if (!savedPlan) return;
+    try {
+      const stored = sessionStorage.getItem(PENDING_KEY);
+      if (!stored) return;
+      const value = JSON.parse(stored) as Pending & { uid: string };
+      if (value.itinerary?.id === savedPlan.id && value.uid === session.profile?.uid) {
+        const recovered = { ...value, itinerary: itinerarySchema.parse(value.itinerary) };
+        setTrip(recovered.itinerary);
+        setPending(recovered);
+        if (value.expectedRevision !== savedPlan.revision) setRemote(savedPlan);
+        setError("Your unsaved edit was recovered. Retry saving or review the latest trip.");
+      }
+    } catch {
+      sessionStorage.removeItem(PENDING_KEY);
+    }
+    // Recovery is scoped to the loaded trip and authenticated account.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedPlan?.id, session.profile?.uid]);
+  useEffect(() => {
+    if (!plan && !readOnly) {
+      try {
+        sessionStorage.setItem(DRAFT_KEY, JSON.stringify(trip));
+      } catch {
+        setError(
+          "This browser couldn't retain your draft. Keep this tab open until you've saved the trip.",
+        );
+      }
+      onDraftChange?.(trip);
+    }
+  }, [trip, plan, readOnly, onDraftChange]);
+  useEffect(() => {
+    if (!pending) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [pending]);
+  useEffect(() => {
+    if (previousProfile.current && !session.profile)
+      setError("You're signed out. Sign in again to save this trip.");
+    previousProfile.current = session.profile?.uid;
+  }, [session.profile]);
+
+  function keepPending(value: Pending | null) {
+    setPending(value);
+    try {
+      if (value)
+        sessionStorage.setItem(
+          PENDING_KEY,
+          JSON.stringify({ ...value, uid: session.profile?.uid }),
+        );
+      else sessionStorage.removeItem(PENDING_KEY);
+    } catch {
+      notify("Keep this tab open: your browser couldn't retain the unsaved edit.", "error");
+    }
+  }
+  async function sendPending(value: Pending) {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ plan: Plan }>(`plans/${value.itinerary.id}`, {
+        method: "PATCH",
+        body: value,
+      });
+      setPlan(result.plan);
+      setTrip(toItinerary(result.plan));
+      keepPending(null);
+      setRemote(null);
+      notify("Trip saved.");
+    } catch (error) {
+      setError(readableError(error));
+      if (error instanceof ApiError && error.code === "CONFLICT") {
+        try {
+          const result = await api<{ plan: Plan }>(`plans/${value.itinerary.id}`);
+          setRemote(result.plan);
+        } catch {}
+      }
+      throw error;
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function commit(next: Itinerary) {
+    if (!editable) throw new Error("You no longer have permission to edit this trip.");
+    if (latest.current.pending)
+      throw new Error(
+        "An earlier edit is waiting to save. Close this dialog, then retry saving or discard that edit first.",
+      );
+    if (latest.current.busy)
+      throw new Error("A change is still saving. Wait a moment and try again.");
+    const clean = itinerarySchema.parse(next);
+    if (!plan) {
+      const changed = {
+        ...clean,
+        revision: trip.revision + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      setTrip(changed);
+      notify("Draft updated.");
+      return;
+    }
+    const value = {
+      itinerary: clean,
+      expectedRevision: plan.revision,
+      mutationId: crypto.randomUUID(),
+    };
+    setTrip(clean);
+    keepPending(value);
+    await sendPending(value);
+  }
+  async function saveNew(force = false, source = trip) {
+    if (!session.profile && !force) {
+      setAuthOpen(true);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ plan: Plan }>("plans", {
+        method: "POST",
+        body: { itinerary: toItinerary(source), mutationId: createId.current },
+      });
+      sessionStorage.removeItem(DRAFT_KEY);
+      keepPending(null);
+      setPlan(result.plan);
+      setTrip(toItinerary(result.plan));
+      notify("Trip saved to your account.");
+      router.push(`/trips/${result.plan.id}`);
+    } catch (error) {
+      setError(readableError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function requestRevision(replace?: Activity) {
+    if (locked || !editable) return;
+    const days =
+      replace || scope === "current"
+        ? [day.id]
+        : scope === "all"
+          ? trip.days.map((item) => item.id)
+          : selectedDays;
+    if (!days.length) {
+      setError("Choose at least one day to update.");
+      return;
+    }
+    if (!replace && feedback.trim().length < 4) {
+      setError("Describe what you'd like to change, such as “Make the second day more relaxed.”");
+      return;
+    }
+    setRevising(true);
+    setError("");
+    try {
+      const result = await api<RevisionResult>("planner/revise", {
+        method: "POST",
+        body: {
+          itinerary: toItinerary(trip),
+          dayIds: days,
+          feedback: replace
+            ? `Replace only ${replace.name} with a suitable alternative. Keep the rest of this day unchanged.`
+            : feedback,
+        },
+      });
+      if (result.kind === "clarification") {
+        setError(result.message);
+        return;
+      }
+      if (replace) {
+        const alternative = result.proposal.days
+          .find((candidate) => candidate.id === day.id)
+          ?.activities.find(
+            (candidate) =>
+              !day.activities.some(
+                (existing) => existing.placeId && existing.placeId === candidate.placeId,
+              ),
+          );
+        if (!alternative) {
+          setError(
+            "No suitable alternative was found. Try a more specific request in the revision box.",
+          );
+          return;
+        }
+        result.proposal = {
+          ...trip,
+          days: trip.days.map((item) =>
+            item.id === day.id
+              ? {
+                  ...item,
+                  activities: item.activities.map((existing) =>
+                    existing.id === replace.id
+                      ? { ...alternative, startTime: existing.startTime }
+                      : existing,
+                  ),
+                }
+              : item,
+          ),
+        };
+        result.summary = `Review an alternative to ${replace.name}. Other activities stay the same.`;
+      }
+      setProposalError("");
+      setProposal(result);
+    } catch (error) {
+      setError(readableError(error));
+    } finally {
+      setRevising(false);
+    }
+  }
+  async function acceptProposal() {
+    if (!proposal) return;
+    try {
+      const next = mergeProposal(trip, proposal.proposal, proposal.dayIds, proposal.baseRevision);
+      await commit(next);
+      setProposal(null);
+      setFeedback("");
+    } catch (error) {
+      setProposalError(readableError(error));
+    }
+  }
+  function reorder(from: number, to: number) {
+    if (
+      from < 0 ||
+      to < 0 ||
+      from === to ||
+      from >= day.activities.length ||
+      to >= day.activities.length ||
+      locked
+    )
+      return;
+    const next = {
+      ...trip,
+      days: trip.days.map((item) =>
+        item.id === day.id
+          ? {
+              ...item,
+              activities: reflowDay(
+                arrayMove(item.activities, from, to),
+                item.activities[0]?.startTime,
+              ),
+            }
+          : item,
+      ),
+    };
+    setProposal({
+      kind: "proposal",
+      proposal: next,
+      dayIds: [day.id],
+      baseRevision: trip.revision,
+      summary:
+        "Start times include a 20-minute gap between activities. Review the new schedule before saving.",
+      manual: true,
+    });
+    setProposalError("");
+  }
+  async function saveActivity(activity: Activity, targetDay: string) {
+    if (
+      trip.days.find((item) => item.id === targetDay)!.activities.length >= 12 &&
+      !trip.days
+        .find((item) => item.id === targetDay)!
+        .activities.some((item) => item.id === activity.id)
+    )
+      throw new Error(
+        "Each day supports up to 12 activities. Choose another day or remove one first.",
+      );
+    const existingDay = trip.days.find((item) =>
+      item.activities.some((candidate) => candidate.id === activity.id),
+    );
+    const next = {
+      ...trip,
+      days: trip.days.map((item) => {
+        let activities = item.activities;
+        if (item.id === targetDay)
+          activities =
+            existingDay?.id === targetDay
+              ? activities.map((candidate) => (candidate.id === activity.id ? activity : candidate))
+              : [...activities, activity].sort((a, b) => a.startTime.localeCompare(b.startTime));
+        else activities = activities.filter((candidate) => candidate.id !== activity.id);
+        return { ...item, activities };
+      }),
+    };
+    await commit(next);
+  }
+  function updatedAccess(value: Plan) {
+    setPlan(value);
+    setTrip(toItinerary(value));
+  }
+  async function loadRemote() {
+    if (!remote) return;
+    setPlan(remote);
+    setTrip(toItinerary(remote));
+    keepPending(null);
+    setRemote(null);
+    setError("");
+    setConflictOpen(false);
+    setProposal(null);
+  }
+  async function copyConflict() {
+    createId.current = crypto.randomUUID();
+    const draft = {
+      ...trip,
+      id: crypto.randomUUID(),
+      title: `${trip.title} (my version)`,
+      revision: 0,
+    };
+    await saveNew(false, draft);
+    setConflictOpen(false);
+  }
+
+  return (
+    <div className="page trip-page">
+      <header className="trip-heading">
+        <div>
+          <div className="trip-title-row">
+            <h1>{trip.title}</h1>
+            {editable && !locked ? (
+              <button
+                className="icon-button rename-button"
+                type="button"
+                aria-label="Rename trip"
+                onClick={() => {
+                  setNewTitle(trip.title);
+                  setRenameOpen(true);
+                }}
+              >
+                <Pencil size={17} />
+              </button>
+            ) : null}
+          </div>
+          <div className="trip-meta">
+            <span>
+              <CalendarDays size={17} />
+              {localDate(trip.input.startDate)}–
+              {localDate(trip.input.endDate, { month: "short", day: "numeric", year: "numeric" })}
+            </span>
+            <span>
+              <Users size={17} />
+              {trip.input.travelers} {trip.input.travelers === 1 ? "traveler" : "travelers"}
+            </span>
+            <span className="save-status">
+              {readOnly || (plan && !editable) ? (
+                <>
+                  <LockKeyhole size={14} />
+                  View only
+                </>
+              ) : pending ? (
+                <>
+                  <WifiOff size={14} />
+                  Unsaved changes
+                </>
+              ) : plan ? (
+                <>
+                  <Check size={14} />
+                  Saved
+                </>
+              ) : (
+                "Unsaved trip"
+              )}
+            </span>
+          </div>
+        </div>
+        <div className="trip-actions">
+          {!plan && !readOnly ? (
+            <Button variant="secondary" onClick={() => void saveNew()} busy={busy}>
+              <Bookmark size={17} />
+              Save trip
+            </Button>
+          ) : null}
+          {plan && role === "owner" ? (
+            <Button variant="secondary" onClick={() => setShareOpen(true)} disabled={locked}>
+              <Share2 size={17} />
+              Share
+            </Button>
+          ) : null}
+          {readOnly ? (
+            <Button variant="secondary" onClick={() => router.push("/")}>
+              Plan my own trip
+              <ArrowRight size={16} />
+            </Button>
+          ) : null}
+        </div>
+      </header>
+      {error ? (
+        <div className="workspace-error">
+          <ErrorNotice message={error} />
+          {pending ? (
+            <div className="recovery-actions">
+              {remote ? (
+                <Button variant="secondary" onClick={() => setConflictOpen(true)}>
+                  Review versions
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  busy={busy}
+                  onClick={() => void sendPending(pending).catch(() => {})}
+                >
+                  Retry saving
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (plan) {
+                    setTrip(toItinerary(remote ?? plan));
+                    if (remote) setPlan(remote);
+                    keepPending(null);
+                    setRemote(null);
+                    setError("");
+                    setProposal(null);
+                  }
+                }}
+              >
+                Discard local edit
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="trip-navigation">
+        <div className="day-tabs" aria-label="Travel days">
+          {trip.days.map((item, index) => (
+            <button
+              type="button"
+              key={item.id}
+              className={`day-tab ${index === dayIndex ? "selected" : ""}`}
+              aria-pressed={index === dayIndex}
+              onClick={() => setDayIndex(index)}
+            >
+              <strong>Day {index + 1}</strong>
+              <span>
+                {localDate(item.date, { weekday: "short", month: "short", day: "numeric" })}
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="budget-overview">
+          <div>
+            <Wallet size={19} />
+            <span>
+              Day estimate<strong>{money(cost.days[dayIndex] ?? 0, trip.input.currency)}</strong>
+            </span>
+          </div>
+          <div>
+            <span>
+              {cost.unknown ? "Known trip costs / group budget" : "Trip estimate / group budget"}
+              <strong className={cost.total > cost.budget ? "danger-text" : ""}>
+                {money(cost.total, trip.input.currency)}
+                <small> / {money(cost.budget, trip.input.currency)}</small>
+              </strong>
+            </span>
+          </div>
+        </div>
+      </div>
+      <div className="workspace-grid">
+        <Timeline
+          trip={trip}
+          day={day}
+          dayIndex={dayIndex}
+          editable={editable}
+          busy={locked}
+          selectedId={detail?.id ?? null}
+          routes={route?.legs ?? []}
+          onSelect={setDetail}
+          onEdit={(activity) => setEditor({ activity, dayId: day.id })}
+          onAdd={() => setEditor({ dayId: day.id })}
+          onRemove={setRemove}
+          onReorder={reorder}
+          onReplace={(activity) => void requestRevision(activity)}
+        />
+        <MapPanel
+          activities={day.activities}
+          initialMode={trip.input.transport}
+          selectedId={detail?.id ?? null}
+          onSelect={setDetail}
+          onRoute={routeChanged}
+        />
+      </div>
+      {issues.length ? (
+        <details className="trip-warnings">
+          <summary>
+            <AlertTriangle size={17} />
+            <span>
+              {issues.length} {issues.length === 1 ? "detail" : "details"} to check
+            </span>
+            <ChevronDown size={16} />
+          </summary>
+          <ul>
+            {issues.map((issue, index) => (
+              <li key={index}>{issue.message}</li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+      {editable ? (
+        <section className="revision-bar" aria-labelledby="revision-heading">
+          <div className="revision-intro">
+            <Sparkles size={28} strokeWidth={1.5} />
+            <div>
+              <h2 id="revision-heading">A little more you.</h2>
+              <p>Tell us what you’d like to change.</p>
+            </div>
+          </div>
+          <form
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void requestRevision();
+            }}
+          >
+            <div className="revision-input-row">
+              <Input
+                id="revision-feedback"
+                aria-label="What would you like to change?"
+                value={feedback}
+                onChange={(event) => setFeedback(event.target.value)}
+                placeholder="Less walking, more local food…"
+                disabled={locked}
+                maxLength={1200}
+              />
+              <AppSelect
+                label="Revision scope"
+                value={scope}
+                onChange={setScope}
+                disabled={locked}
+                options={[
+                  { value: "current", label: `Day ${dayIndex + 1}` },
+                  { value: "all", label: "Whole trip" },
+                  { value: "selected", label: "Selected days" },
+                ]}
+              />
+              <Button type="submit" busy={revising} disabled={busy || Boolean(pending)}>
+                Review changes
+                <ArrowRight size={16} />
+              </Button>
+            </div>
+            {scope === "selected" ? (
+              <fieldset className="revision-day-options">
+                <legend className="sr-only">Days to revise</legend>
+                {trip.days.map((item, index) => (
+                  <label key={item.id}>
+                    <input
+                      type="checkbox"
+                      checked={selectedDays.includes(item.id)}
+                      onChange={(event) =>
+                        setSelectedDays((previous) =>
+                          event.target.checked
+                            ? [...previous, item.id]
+                            : previous.filter((id) => id !== item.id),
+                        )
+                      }
+                    />
+                    Day {index + 1}
+                  </label>
+                ))}
+              </fieldset>
+            ) : null}
+          </form>
+        </section>
+      ) : null}
+      {trip.limitations.length ? (
+        <details className="limitations">
+          <summary>About these recommendations</summary>
+          <ul>
+            {trip.limitations.map((limitation, index) => (
+              <li key={index}>{limitation}</li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+      {detail ? (
+        <ActivityDetails
+          activity={detail}
+          trip={trip}
+          onClose={() => setDetail(null)}
+          onEdit={
+            editable && !locked
+              ? () => {
+                  setEditor({ activity: detail, dayId: day.id });
+                  setDetail(null);
+                }
+              : undefined
+          }
+        />
+      ) : null}
+      {editor ? (
+        <ActivityEditor
+          trip={trip}
+          {...editor}
+          onSave={saveActivity}
+          onClose={() => setEditor(null)}
+          busy={busy}
+        />
+      ) : null}
+      {remove ? (
+        <ConfirmDialog
+          title={`Remove ${remove.name}?`}
+          description="This activity will be removed from your itinerary. Your other stops stay in place."
+          action="Remove activity"
+          onClose={() => setRemove(null)}
+          busy={busy}
+          error={error}
+          onConfirm={() => {
+            const next = {
+              ...trip,
+              days: trip.days.map((item) => ({
+                ...item,
+                activities: item.activities.filter((activity) => activity.id !== remove.id),
+              })),
+            };
+            void commit(next)
+              .then(() => setRemove(null))
+              .catch(() => {});
+          }}
+        />
+      ) : null}
+      {proposal ? (
+        <ProposalDialog
+          current={trip}
+          proposed={proposal.proposal}
+          dayIds={proposal.dayIds}
+          summary={proposal.summary}
+          manual={proposal.manual}
+          error={proposalError}
+          onClose={() => setProposal(null)}
+          onAccept={() => void acceptProposal()}
+          busy={busy}
+        />
+      ) : null}
+      {authOpen ? (
+        <AuthDialog onClose={() => setAuthOpen(false)} onSuccess={() => void saveNew(true)} />
+      ) : null}
+      {shareOpen && plan ? (
+        <SharingDialog plan={plan} onUpdated={updatedAccess} onClose={() => setShareOpen(false)} />
+      ) : null}
+      {renameOpen ? (
+        <Modal title="Rename trip" onClose={() => setRenameOpen(false)} busy={busy}>
+          <form
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!newTitle.trim()) return;
+              void commit({ ...trip, title: newTitle.trim() })
+                .then(() => setRenameOpen(false))
+                .catch(() => {});
+            }}
+          >
+            <label htmlFor="trip-name" className="standalone-label">
+              Trip name
+            </label>
+            <Input
+              id="trip-name"
+              value={newTitle}
+              onChange={(event) => setNewTitle(event.target.value)}
+              maxLength={160}
+              autoFocus
+            />
+            <div className="dialog-actions">
+              <Button variant="secondary" onClick={() => setRenameOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" busy={busy} disabled={!newTitle.trim()}>
+                Save name
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+      {conflictOpen && remote ? (
+        <Modal
+          title="Two versions, one trip"
+          description="Your edit and a newer saved version are both available. Choose what to keep."
+          onClose={() => setConflictOpen(false)}
+          busy={busy}
+        >
+          <div className="comparison-grid conflict-comparison">
+            <div>
+              <h3>Your local edit</h3>
+              <p>{trip.title}</p>
+              <p>{trip.days.reduce((sum, item) => sum + item.activities.length, 0)} activities</p>
+            </div>
+            <div>
+              <h3>Latest saved version</h3>
+              <p>{remote.title}</p>
+              <p>{remote.days.reduce((sum, item) => sum + item.activities.length, 0)} activities</p>
+            </div>
+          </div>
+          <div className="dialog-actions">
+            <Button variant="secondary" onClick={() => void loadRemote()}>
+              Use latest version
+            </Button>
+            <Button onClick={() => void copyConflict()} busy={busy}>
+              <Copy size={16} />
+              Save my edit separately
+            </Button>
+          </div>
+        </Modal>
+      ) : null}
+    </div>
+  );
+}

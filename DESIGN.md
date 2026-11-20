@@ -1,0 +1,83 @@
+---
+version: alpha
+name: Voyager
+description: A calm travel workbench built around a timed itinerary and its geographic route.
+colors:
+  primary: "#137D87"
+  primaryHover: "#0D6570"
+  ink: "#173042"
+  muted: "#526B78"
+  background: "#F5F8FA"
+  surface: "#FFFFFF"
+  border: "#DDE6EA"
+  selected: "#E4F3F4"
+  danger: "#B33535"
+  warning: "#8B5C13"
+  scrollbar: "#92AAB5"
+typography:
+  display:
+    fontFamily: "Manrope Variable, system-ui, sans-serif"
+  sans:
+    fontFamily: "DM Sans Variable, system-ui, sans-serif"
+rounded:
+  DEFAULT: "0.75rem"
+  sm: "0.5rem"
+  lg: "1.25rem"
+spacing:
+  page: "2rem"
+  section: "1.5rem"
+  control: "0.75rem"
+components:
+  button:
+    height: "2.75rem"
+  input:
+    height: "2.875rem"
+  dialog:
+    width: "33.75rem"
+---
+
+# Voyager design system
+
+## Overview
+
+Voyager is a travel workbench for a small course demo. Its primary job is to help a traveler build, inspect, and adjust a realistic daily plan. The product register is practical rather than promotional. English UI, international destinations, Gregorian dates, and destination-local schedules are the initial contract.
+
+The signature is the shared numbered path: timeline stops and map markers use the same sea-teal circles. The map and timeline sit beside each other on desktop and stack on mobile. Avoid travel-booking banners, decorative metrics, photographic card grids, and dense dashboard chrome.
+
+Runtime tokens are owned by `src/app/globals.css`; this document mirrors their named values. Change both together. Shared primitives in `src/components/ui.tsx` consume CSS variables directly. The generated primary-screen reference establishes the white/sky/teal palette, compact navigation, day tabs, timeline/map split, and bottom revision bar.
+
+## Colors
+
+White surfaces sit on a pale sky background. Ink carries headings and body copy; muted text remains legible. Teal identifies selected days and primary actions. Warning and danger have accompanying text and icons. Focus uses the primary color with visible spacing. Forced-colors mode restores system scrollbars and focus outlines.
+
+## Typography
+
+Bundle Manrope for headings and DM Sans for controls and body content; never depend on a runtime font request. Body text is 15–16px with comfortable line height. Timelines and costs use tabular numerals. Keep labels in sentence case and descriptions short. Fall back to system fonts for unsupported scripts.
+
+## Layout
+
+The app has a compact 72px navigation header, a 1440px maximum canvas, and responsive page gutters. The planner is an open form with a contextual sample panel. The itinerary uses a 1.05fr/1fr split with a sticky map. At 1000px it stacks; at 640px controls wrap and gutters reduce. Forms use natural document scrolling. Dialogs scroll internally within the viewport.
+
+## Elevation & Depth
+
+Use borders and tonal surfaces for ordinary hierarchy. Reserve shadows for dialogs, dropdowns, notifications, and floating map controls. Avoid nested raised cards.
+
+## Shapes
+
+Controls use 8px corners, panels 12px, and dialogs 20px. Only avatars and stop markers are circular. Icons use Lucide, 18–20px, with consistent stroke weight.
+
+## Components
+
+Buttons have primary, secondary, ghost, and danger variants with stable busy geometry. Inputs, selects, inline errors, dialogs, and status messages use shared primitives. Native date and time pickers intentionally retain platform-owned popup geometry. Authored selects use Radix and match the trigger width.
+
+Hover changes surface or border; focus remains visible; disabled actions cannot fire. Use an app-owned spinner for loading. Notifications are polite live regions; errors needing action remain inline. Use 150ms transitions for hover and state changes; honor reduced motion. Every drag operation also has move buttons.
+
+The first username letter, uppercased, is the only account avatar. Do not offer an image upload. Show cost estimates and unknown values plainly; zero is a known free activity, not missing data.
+
+## Do's and Don'ts
+
+- Do preserve the same stop number between timeline and map.
+- Do keep original plans visible until proposed changes are accepted.
+- Do use readable errors with a recovery action.
+- Don't invent ratings, reviews, verified prices, or live routes in demo mode.
+- Don't expose provider setup or implementation details in ordinary connected-mode workflows.
