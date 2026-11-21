@@ -20,6 +20,7 @@ import {
   activityCategories,
   type TripInput,
   type Itinerary,
+  tripDates,
 } from "@/lib/domain/schema";
 import { defaultTripInput } from "@/lib/domain/demo";
 import { api, ApiError, readableError } from "@/lib/client/api";
@@ -30,6 +31,8 @@ import {
   localToday,
   planningInputSchema,
   type PlanningStage,
+  type PlanningPreview,
+  planningClientTimeout,
 } from "@/lib/domain/planning";
 import { DestinationSearch } from "./destination-search";
 import { GenerationProgress } from "./generation-progress";
@@ -52,6 +55,9 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
   const [today, setToday] = useState(localToday);
   const [stage, setStage] = useState<PlanningStage>("finding_places");
   const [planningDestination, setPlanningDestination] = useState("");
+  const [previewDays, setPreviewDays] = useState<PlanningPreview[]>([]);
+  const [planningDayCount, setPlanningDayCount] = useState(0);
+  const cancelled = useRef(false);
   const request = useRef<AbortController | null>(null);
   const form = useRef<HTMLFormElement | null>(null);
   useEffect(() => {
@@ -96,6 +102,8 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
     setGenerating(true);
     setStage("finding_places");
     setPlanningDestination(input.destination);
+    setPlanningDayCount(tripDates(input.startDate, input.endDate).length);
+    setPreviewDays([]);
     const controller = new AbortController();
     request.current = controller;
     try {
@@ -104,6 +112,8 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
         body: input,
         signal: controller.signal,
         onProgress: setStage,
+        onPreview: setPreviewDays,
+        timeout: planningClientTimeout,
       });
       onGenerated(result.itinerary);
     } catch (error) {
@@ -129,8 +139,16 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
   }
   const busy = generating || sampleBusy;
   useEffect(() => {
-    if (busy) form.current?.scrollIntoView({ block: "start" });
-  }, [busy]);
+    if (busy) {
+      form.current?.scrollIntoView({ block: "start" });
+      form.current
+        ?.querySelector<HTMLButtonElement>(".generation-cancel")
+        ?.focus({ preventScroll: true });
+    } else if (cancelled.current && !isSubmitting) {
+      cancelled.current = false;
+      form.current?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus();
+    }
+  }, [busy, isSubmitting]);
   return (
     <div className="page planner-page">
       <div className="page-heading">
@@ -373,7 +391,16 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
           </fieldset>
           {busy ? (
             <div className="generation-cover">
-              <GenerationProgress stage={stage} destination={planningDestination} />
+              <GenerationProgress
+                stage={stage}
+                destination={planningDestination}
+                previews={previewDays}
+                dayCount={planningDayCount}
+                onCancel={() => {
+                  cancelled.current = true;
+                  request.current?.abort();
+                }}
+              />
             </div>
           ) : null}
         </form>

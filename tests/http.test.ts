@@ -15,6 +15,114 @@ afterEach(() => {
 const logs = () => vi.mocked(console.error).mock.calls.map(([message]) => JSON.parse(message));
 
 describe("provider failure diagnostics", () => {
+  it("delivers split UTF-8 deltas immediately and finishes at DONE without waiting for EOF", async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    fetchMock.mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(value) {
+            controller = value;
+          },
+          cancel,
+        }),
+      ),
+    );
+    let first!: () => void;
+    const received = new Promise<void>((resolve) => {
+      first = resolve;
+    });
+    const content: string[] = [];
+    const result = providerJson(
+      "https://openrouter.ai/api/v1/chat/completions",
+      {},
+      1000,
+      "chat-stream",
+      {
+        onContent(value) {
+          content.push(value);
+          first();
+        },
+      },
+    );
+    const bytes = new TextEncoder().encode(
+      'data: {"model":"test/free","choices":[{"delta":{"content":"東京"}}]}\r\n\r\n',
+    );
+    for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+    await received;
+    expect(content).toEqual(["東京"]);
+    controller.enqueue(
+      new TextEncoder().encode(
+        'data: {"usage":{"prompt_tokens":20,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":0}},"choices":[]}\n\ndata: [DONE]\n\n',
+      ),
+    );
+    await expect(result).resolves.toMatchObject({ choices: [{ message: { content: "東京" } }] });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+  it.each(["first_content", "idle_content"] as const)(
+    "does not let keepalives bypass the %s deadline",
+    async (phase) => {
+      vi.useFakeTimers();
+      let controller!: ReadableStreamDefaultController<Uint8Array>;
+      const cancel = vi.fn();
+      fetchMock.mockResolvedValue(
+        new Response(
+          new ReadableStream({
+            start(value) {
+              controller = value;
+            },
+            cancel,
+          }),
+        ),
+      );
+      const metrics = vi.fn();
+      const result = expect(
+        providerJson("https://openrouter.ai/api/v1/chat/completions", {}, 1000, "chat-stream", {
+          firstContentTimeout: 20,
+          idleTimeout: 20,
+          onMetrics: metrics,
+        }),
+      ).rejects.toMatchObject({ code: "PROVIDER_TIMEOUT" });
+      if (phase === "idle_content")
+        controller.enqueue(
+          new TextEncoder().encode('data: {"choices":[{"delta":{"content":"start"}}]}\n\n'),
+        );
+      await vi.advanceTimersByTimeAsync(10);
+      controller.enqueue(new TextEncoder().encode(": OPENROUTER PROCESSING\n\n"));
+      await vi.advanceTimersByTimeAsync(11);
+      await result;
+      expect(metrics).toHaveBeenCalledWith(expect.objectContaining({ timeoutPhase: phase }));
+      expect(cancel).toHaveBeenCalledOnce();
+    },
+  );
+  it("enforces the total deadline even when content deadlines allow more time", async () => {
+    fetchMock.mockResolvedValue(new Response(new ReadableStream()));
+    const metrics = vi.fn();
+    await expect(
+      providerJson("https://openrouter.ai/api/v1/chat/completions", {}, 25, "chat-stream", {
+        firstContentTimeout: 1000,
+        idleTimeout: 1000,
+        onMetrics: metrics,
+      }),
+    ).rejects.toMatchObject({ code: "PROVIDER_TIMEOUT" });
+    expect(metrics).toHaveBeenCalledWith(expect.objectContaining({ timeoutPhase: "total" }));
+  });
+  it("cancels an in-progress provider stream when its caller disconnects", async () => {
+    const cancel = vi.fn();
+    fetchMock.mockResolvedValue(new Response(new ReadableStream({ cancel })));
+    const controller = new AbortController();
+    const result = expect(
+      providerJson(
+        "https://openrouter.ai/api/v1/chat/completions",
+        { signal: controller.signal },
+        1000,
+        "chat-stream",
+      ),
+    ).rejects.toHaveProperty("name", "AbortError");
+    controller.abort();
+    await result;
+    expect(cancel).toHaveBeenCalledOnce();
+  });
   it("reports body timeouts as timeouts rather than unreadable JSON", async () => {
     fetchMock.mockResolvedValue(
       new Response(

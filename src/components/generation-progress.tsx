@@ -1,6 +1,7 @@
 "use client";
 import { Check, Coffee, Landmark, MapPin, Trees } from "lucide-react";
-import { planningStages, type PlanningStage } from "@/lib/domain/planning";
+import { planningStages, type PlanningStage, type PlanningPreview } from "@/lib/domain/planning";
+import { Button } from "./ui";
 
 const stages = {
   finding_places: {
@@ -19,9 +20,15 @@ const stages = {
 export function GenerationProgress({
   stage,
   destination,
+  previews = [],
+  dayCount,
+  onCancel,
 }: {
   stage: PlanningStage;
   destination: string;
+  previews?: PlanningPreview[];
+  dayCount?: number;
+  onCancel?: () => void;
 }) {
   const current = planningStages.indexOf(stage);
   return (
@@ -57,7 +64,11 @@ export function GenerationProgress({
         <h2>Good trips take a little plotting</h2>
         <div role="status" aria-live="polite" aria-atomic="true">
           <h3>{stages[stage].title}</h3>
-          <p>{stages[stage].detail}</p>
+          <p>
+            {previews.length
+              ? `${previews.length} of ${dayCount} days ready to preview`
+              : stages[stage].detail}
+          </p>
         </div>
         <ol className="generation-stages">
           {planningStages.map((item, index) => (
@@ -71,6 +82,26 @@ export function GenerationProgress({
             </li>
           ))}
         </ol>
+        {previews.length ? (
+          <section className="generation-preview" aria-label="Itinerary preview">
+            <p>Draft preview · final checks still to come</p>
+            <ol tabIndex={0} aria-label="Preview days">
+              {previews.map((day, index) => (
+                <li key={day.date}>
+                  <h4>
+                    Day {index + 1} · {day.title}
+                  </h4>
+                  <p>{day.stops.map((stop) => stop.name).join(" · ")}</p>
+                </li>
+              ))}
+            </ol>
+          </section>
+        ) : null}
+        {onCancel ? (
+          <Button variant="ghost" className="generation-cancel" onClick={onCancel}>
+            Stop planning
+          </Button>
+        ) : null}
       </div>
     </section>
   );

@@ -58,6 +58,56 @@ describe("OpenRouter streaming protocol", () => {
   });
 });
 describe("browser generation stream", () => {
+  it("delivers provisional days, clears repaired previews, and returns only a final validated itinerary", async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = () => {};
+    const itinerary = makeDemoTrip(defaultTripInput())!;
+    let previewed!: () => void;
+    const first = new Promise<void>((resolve) => {
+      previewed = resolve;
+    });
+    const days: unknown[] = [];
+    const result = readPlanningStream(
+      new Response(
+        new ReadableStream({
+          start(value) {
+            controller = value;
+          },
+          cancel,
+        }),
+      ),
+      () => {},
+      (preview) => {
+        days.push(preview);
+        previewed();
+      },
+    );
+    const send = (event: unknown) =>
+      controller.enqueue(new TextEncoder().encode(`${JSON.stringify(event)}\n`));
+    const preview = {
+      date: itinerary.days[0].date,
+      title: "One day",
+      stops: [{ name: "A museum", startTime: "09:00" }],
+    };
+    send({ type: "preview", days: [preview] });
+    await first;
+    expect(days).toEqual([[preview]]);
+    send({ type: "preview", days: [] });
+    send({ type: "result", itinerary });
+    await expect(result).resolves.toEqual({ itinerary });
+    expect(days).toEqual([[preview], []]);
+  });
+  it("rejects malformed previews with a readable error", async () => {
+    await expect(
+      readPlanningStream(
+        new Response('{"type":"preview","days":[{"title":"missing fields"}]}\n'),
+        () => {},
+      ),
+    ).rejects.toMatchObject({
+      code: "RESPONSE",
+      message: expect.stringContaining("preferences are kept"),
+    });
+  });
   it("handles split UTF-8 frames, real stage changes, and one completed trip", async () => {
     const itinerary = makeDemoTrip(defaultTripInput())!;
     const bytes = new TextEncoder().encode(

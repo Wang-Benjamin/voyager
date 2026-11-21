@@ -1,10 +1,18 @@
 "use client";
-import { planningStages, type PlanningStage } from "../domain/planning";
+import {
+  planningStages,
+  planningPreviewSchema,
+  planningClientTimeout,
+  type PlanningStage,
+  type PlanningPreview,
+} from "../domain/planning";
 import { itinerarySchema } from "../domain/schema";
 
 export async function readPlanningStream(
   response: Response,
   onProgress: (stage: PlanningStage) => void,
+  onPreview?: (days: PlanningPreview[]) => void,
+  signal?: AbortSignal,
 ) {
   const reader = response.body?.getReader();
   if (!reader)
@@ -13,11 +21,20 @@ export async function readPlanningStream(
   let buffer = "";
   let result: { itinerary: ReturnType<typeof itinerarySchema.parse> } | undefined;
   let bytes = 0;
+  const cancel = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
   function line(text: string) {
     if (!text.trim()) return;
     const event = JSON.parse(text);
     if (event.type === "progress" && planningStages.includes(event.stage)) onProgress(event.stage);
-    else if (event.type === "result")
+    else if (event.type === "preview") {
+      const days = planningPreviewSchema.array().max(14).parse(event.days);
+      if (new Set(days.map((day) => day.date)).size !== days.length)
+        throw new ApiError("The trip preview was interrupted. Please try again.");
+      onPreview?.(days);
+    } else if (event.type === "result")
       result = { itinerary: itinerarySchema.parse(event.itinerary) };
     else if (event.type === "error")
       throw new ApiError(
@@ -29,8 +46,10 @@ export async function readPlanningStream(
       );
   }
   try {
+    signal?.throwIfAborted();
     while (true) {
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       bytes += value.byteLength;
       if (bytes > 1024 * 1024)
@@ -40,6 +59,7 @@ export async function readPlanningStream(
       while ((end = buffer.indexOf("\n")) >= 0) {
         line(buffer.slice(0, end));
         buffer = buffer.slice(end + 1);
+        if (result) return result;
       }
     }
     buffer += decoder.decode();
@@ -49,8 +69,19 @@ export async function readPlanningStream(
         "The connection closed before your trip was ready. Your preferences are kept here. Please try again.",
       );
     return result;
+  } catch (error) {
+    if (
+      error instanceof ApiError ||
+      (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name))
+    )
+      throw error;
+    throw new ApiError(
+      "The trip response was interrupted. Your preferences are kept here. Please try again.",
+      "RESPONSE",
+    );
   } finally {
-    await reader.cancel().catch(() => {});
+    signal?.removeEventListener("abort", cancel);
+    cancel();
     reader.releaseLock();
   }
 }
@@ -74,6 +105,7 @@ export async function api<T>(
     signal?: AbortSignal;
     timeout?: number;
     onProgress?: (stage: PlanningStage) => void;
+    onPreview?: (days: PlanningPreview[]) => void;
   } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -85,9 +117,11 @@ export async function api<T>(
     if (user) headers.Authorization = `Bearer ${await user.getIdToken()}`;
   }
   try {
+    const timeout =
+      options.timeout ?? (path.startsWith("planner/") ? planningClientTimeout : 110000);
     const signal = options.signal
-      ? AbortSignal.any([options.signal, AbortSignal.timeout(options.timeout ?? 110000)])
-      : AbortSignal.timeout(options.timeout ?? 110000);
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)])
+      : AbortSignal.timeout(timeout);
     const response = await fetch(`/api/${path}`, {
       method: options.method ?? "GET",
       headers,
@@ -101,7 +135,12 @@ export async function api<T>(
       options.onProgress &&
       response.headers.get("Content-Type")?.includes("application/x-ndjson")
     )
-      return (await readPlanningStream(response, options.onProgress)) as T;
+      return (await readPlanningStream(
+        response,
+        options.onProgress,
+        options.onPreview,
+        signal,
+      )) as T;
     const data = await response.json();
     if (!response.ok)
       throw new ApiError(

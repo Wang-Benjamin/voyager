@@ -17,8 +17,10 @@ export function generationResponse(input: TripInput, requestId: string, signal: 
       void (async () => {
         try {
           const itinerary = await generateTrip(input, {
+            requestId,
             signal: generationSignal,
             onProgress: (stage) => send({ type: "progress", stage }),
+            onPreview: (days) => send({ type: "preview", days }),
           });
           send({ type: "result", itinerary });
         } catch (error) {

@@ -15,11 +15,17 @@ For optional local Firebase emulators, use the official Firebase CLI's `firebase
 
 ## 2. OpenRouter: free-only inference
 
-Create an API key at [OpenRouter](https://openrouter.ai/settings/keys) and set `OPENROUTER_API_KEY`. Keep `OPENROUTER_MODEL=openrouter/free`, or select an explicit currently available `:free` model supporting structured outputs. The backend rejects paid model identifiers and zero-price routing constraints remain enabled.
+Create an API key at [OpenRouter](https://openrouter.ai/settings/keys) and set `OPENROUTER_API_KEY`. The template pins `OPENROUTER_MODEL=inclusionai/ling-3.2-flash:free`, with JSON-schema output, reasoning disabled, and throughput-prioritized provider routing. Other configured free-model overrides are respected; `openrouter/free` remains an explicit opt-in to random free-model selection. Paid model identifiers are rejected and zero-price routing constraints remain enabled. Check [model capabilities](https://openrouter.ai/inclusionai/ling-3.2-flash:free) and [provider privacy](https://openrouter.ai/providers) before a connected demonstration; no live inference benchmark is performed during implementation.
 
 Disable prompt/output logging and provider training in the account's privacy settings. The app requests no-data-collection and zero-data-retention endpoints. If no compatible free endpoint is available, generation fails clearly instead of weakening those requirements or selecting a paid endpoint. Do not enable paid web-search plugins or automatic credit top-ups for this demo.
 
 The application defaults to 40 model attempts per UTC day across all users, with at most one repair attempt per operation. Current provider free-variant limits are 50 requests/day and 20/minute for an unfunded account; limits and model availability can change. Check [current OpenRouter limits](https://openrouter.ai/collections/free-models) before a demonstration. Manual itinerary editing remains available when inference is exhausted.
+
+Generation uses short place aliases, a balanced shortlist sized to the trip, short descriptions, and a day/pace-based output budget. Full source facts are restored by the server after validation. Revision prompts include only the selected days.
+
+`LLM_FIRST_CONTENT_TIMEOUT_MS=45000` limits the initial wait for actual content, `LLM_IDLE_TIMEOUT_MS=15000` limits a stalled content stream, and `LLM_TOTAL_TIMEOUT_MS=90000` bounds all model attempts together. Keepalives do not extend these limits. Environment values can lower these limits; larger values are clamped to these defaults. Overall generation is limited to 115 seconds and the browser allows 130 seconds for planning requests. Hosting infrastructure must support streaming for that duration; the app cannot override a shorter host execution limit.
+
+Correlate latency logs by `requestId`: `planning_places_retrieved` records duration/cache status/count; `llm_request_completed` records selected/requested model, attempt, first-content/total duration, supplied token counts and timeout phase; `itinerary_generation_completed` records total and per-stage duration. Logs exclude preferences, destinations, provider bodies, keys, and full URLs. Compare first-content time with total time to distinguish waiting for a model from a long completion. Live measurements are required before claiming provider speed improvements.
 
 ## 3. Geoapify: reusable recommendation facts
 

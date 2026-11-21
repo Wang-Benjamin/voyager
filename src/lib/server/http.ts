@@ -1,5 +1,6 @@
 import "server-only";
 import { AppError } from "./errors";
+import { ChatDecoder, ProviderBodyError, readChatBody, type ChatOptions } from "./chat-stream";
 
 const diagnosticReasons = {
   no_eligible_endpoint: /no endpoints|no providers|no available providers|0 endpoints/i,
@@ -135,11 +136,6 @@ function logFailure(
   );
 }
 
-class ProviderBodyError extends Error {
-  constructor(public reason: string) {
-    super(reason);
-  }
-}
 async function readBody(response: Response, signal: AbortSignal, maximumBytes: number) {
   const reader = response.body?.getReader();
   if (!reader) throw new ProviderBodyError("empty_response");
@@ -170,32 +166,9 @@ async function readBody(response: Response, signal: AbortSignal, maximumBytes: n
   }
 }
 export function parseChatResponse(text: string): unknown {
-  const trimmed = text.trim();
-  if (trimmed.startsWith("{")) return JSON.parse(trimmed);
-  let content = "";
-  let model: string | undefined;
-  let finished = false;
-  for (const line of text.split(/\r?\n/)) {
-    const value = line.trim();
-    if (!value || value.startsWith(":")) continue;
-    if (!value.startsWith("data:")) throw new ProviderBodyError("invalid_stream_frame");
-    const data = value.slice(5).trim();
-    if (data === "[DONE]") {
-      finished = true;
-      continue;
-    }
-    const chunk = record(JSON.parse(data));
-    if (chunk.error) return { error: chunk.error };
-    if (typeof chunk.model === "string") model = chunk.model;
-    if (!Array.isArray(chunk.choices)) continue;
-    const choice = record(chunk.choices[0]);
-    const delta = record(choice.delta);
-    if (typeof delta.content === "string") content += delta.content;
-    if (choice.finish_reason === "length") throw new ProviderBodyError("output_truncated");
-    if (choice.finish_reason) finished = true;
-  }
-  if (!finished || !content) throw new ProviderBodyError("incomplete_stream");
-  return { model, choices: [{ message: { content } }] };
+  const decoder = new ChatDecoder();
+  decoder.push(text);
+  return decoder.result();
 }
 function upstreamError(status: number) {
   if (status === 429)
@@ -227,7 +200,7 @@ function transportError(url: string, status: number | null, error: unknown, sign
     ? new AppError(
         504,
         "PROVIDER_TIMEOUT",
-        "The travel service took too long. Your trip is unchanged. Try fewer days or try again in a moment.",
+        "The travel service stopped responding. Your preferences are kept here. Please try again in a moment.",
         true,
       )
     : new AppError(
@@ -242,61 +215,95 @@ export async function providerJson<T>(
   options: RequestInit = {},
   timeout = 12000,
   mode: "json" | "chat-stream" = "json",
+  chat: ChatOptions = {},
 ): Promise<T> {
+  const started = performance.now();
+  const contentDeadline = new AbortController();
+  let firstContentMs: number | undefined;
+  let timeoutPhase: "first_content" | "idle_content" | "total" | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = (ms: number, phase: "first_content" | "idle_content") => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timeoutPhase = phase;
+      contentDeadline.abort(new DOMException("Provider content deadline exceeded", "TimeoutError"));
+    }, ms);
+  };
+  const decoder = new ChatDecoder((content) => {
+    firstContentMs ??= Math.round(performance.now() - started);
+    if (mode === "chat-stream") arm(chat.idleTimeout ?? timeout, "idle_content");
+    chat.onContent?.(content);
+  });
+  if (mode === "chat-stream") arm(chat.firstContentTimeout ?? timeout, "first_content");
   const signal = options.signal
-    ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)])
-    : AbortSignal.timeout(timeout);
-  const headers = new Headers(options.headers);
-  if (!headers.has("Accept"))
-    headers.set("Accept", mode === "chat-stream" ? "text/event-stream" : "application/json");
-  let response: Response;
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout), contentDeadline.signal])
+    : AbortSignal.any([AbortSignal.timeout(timeout), contentDeadline.signal]);
   try {
-    response = await fetch(url, {
-      ...options,
-      headers,
-      signal,
-      cache: "no-store",
-      redirect: "error",
-    });
-  } catch (error) {
-    if (options.signal?.aborted) throw error;
-    throw transportError(url, null, error, signal);
+    const headers = new Headers(options.headers);
+    if (!headers.has("Accept"))
+      headers.set("Accept", mode === "chat-stream" ? "text/event-stream" : "application/json");
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        ...options,
+        headers,
+        signal,
+        cache: "no-store",
+        redirect: "error",
+      });
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      throw transportError(url, null, error, signal);
+    }
+    if (!response.ok) {
+      logFailure(url, response.status, await failureDiagnostic(response));
+      throw upstreamError(response.status);
+    }
+    let data: unknown;
+    try {
+      data =
+        mode === "chat-stream"
+          ? await readChatBody(response, signal, decoder)
+          : JSON.parse(await readBody(response, signal, 2 * 1024 * 1024));
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      if (
+        signal.aborted ||
+        (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
+      )
+        throw transportError(url, response.status, error, signal);
+      const reason =
+        error instanceof ProviderBodyError
+          ? error.reason
+          : error instanceof SyntaxError
+            ? "invalid_json_response"
+            : "interrupted_response";
+      logFailure(url, response.status, { reasons: [reason] });
+      throw new AppError(
+        502,
+        "PROVIDER_RESPONSE",
+        reason === "output_truncated"
+          ? "The suggested trip was too long to finish. Try planning fewer days at a time."
+          : "The travel service's response was incomplete. Your preferences are kept here. Please try again.",
+        true,
+      );
+    }
+    if (mode === "chat-stream" && record(data).error) {
+      const failure = record(record(data).error);
+      logFailure(url, response.status, await failureDiagnostic(Response.json({ error: failure })));
+      throw upstreamError(typeof failure.code === "number" ? failure.code : 502);
+    }
+    return data as T;
+  } finally {
+    clearTimeout(timer);
+    if (mode === "chat-stream") {
+      if (signal.aborted && signal.reason?.name === "TimeoutError") timeoutPhase ??= "total";
+      chat.onMetrics?.({
+        ...decoder.metrics,
+        firstContentMs,
+        durationMs: Math.round(performance.now() - started),
+        ...(timeoutPhase ? { timeoutPhase } : {}),
+      });
+    }
   }
-  if (!response.ok) {
-    logFailure(url, response.status, await failureDiagnostic(response));
-    throw upstreamError(response.status);
-  }
-  let data: unknown;
-  try {
-    const text = await readBody(response, signal, (mode === "chat-stream" ? 8 : 2) * 1024 * 1024);
-    data = mode === "chat-stream" ? parseChatResponse(text) : JSON.parse(text);
-  } catch (error) {
-    if (options.signal?.aborted) throw error;
-    if (
-      signal.aborted ||
-      (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
-    )
-      throw transportError(url, response.status, error, signal);
-    const reason =
-      error instanceof ProviderBodyError
-        ? error.reason
-        : error instanceof SyntaxError
-          ? "invalid_json_response"
-          : "interrupted_response";
-    logFailure(url, response.status, { reasons: [reason] });
-    throw new AppError(
-      502,
-      "PROVIDER_RESPONSE",
-      reason === "output_truncated"
-        ? "The suggested trip was too long to finish. Try planning fewer days at a time."
-        : "The travel service's response was incomplete. Your preferences are kept here. Please try again.",
-      true,
-    );
-  }
-  if (mode === "chat-stream" && record(data).error) {
-    const failure = record(record(data).error);
-    logFailure(url, response.status, await failureDiagnostic(Response.json({ error: failure })));
-    throw upstreamError(typeof failure.code === "number" ? failure.code : 502);
-  }
-  return data as T;
 }

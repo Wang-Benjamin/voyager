@@ -28,7 +28,12 @@ type Feature = {
   geometry?: { coordinates: number[] };
 };
 type Features = { features: Feature[] };
-export type PlaceCollection = { candidates: PlaceCandidate[]; timezone: string; center: Location };
+export type PlaceCollection = {
+  candidates: PlaceCandidate[];
+  timezone: string;
+  center: Location;
+  cacheStatus?: "hit" | "miss" | "shared";
+};
 const inFlight = new Map<string, Promise<PlaceCollection>>();
 const categories: Record<Activity["category"], string> = {
   sightseeing: "tourism.attraction",
@@ -98,8 +103,9 @@ export async function retrievePlaces(input: TripInput): Promise<PlaceCollection>
     "placeCache",
     key,
   );
-  if (cached && cached.expires > Date.now()) return cached.collection;
-  if (inFlight.has(key)) return inFlight.get(key)!;
+  if (cached && cached.expires > Date.now()) return { ...cached.collection, cacheStatus: "hit" };
+  const shared = inFlight.get(key);
+  if (shared) return { ...(await shared), cacheStatus: "shared" };
   const task = (async () => {
     const geocoded = await geo("/v1/geocode/search", {
       text: input.destination,
@@ -189,7 +195,7 @@ export async function retrievePlaces(input: TripInput): Promise<PlaceCollection>
   })();
   if (inFlight.size < 100) inFlight.set(key, task);
   try {
-    return await task;
+    return { ...(await task), cacheStatus: "miss" };
   } finally {
     inFlight.delete(key);
   }

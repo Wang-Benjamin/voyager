@@ -1,0 +1,136 @@
+import "server-only";
+
+export class ProviderBodyError extends Error {
+  constructor(public reason: string) {
+    super(reason);
+  }
+}
+export type ChatMetrics = {
+  model?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  reasoningTokens?: number;
+  firstContentMs?: number;
+  durationMs?: number;
+  timeoutPhase?: "first_content" | "idle_content" | "total";
+};
+export type ChatOptions = {
+  firstContentTimeout?: number;
+  idleTimeout?: number;
+  onContent?: (content: string) => void;
+  onMetrics?: (metrics: ChatMetrics) => void;
+};
+const object = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+export class ChatDecoder {
+  private buffer = "";
+  private data: string[] = [];
+  private content = "";
+  private json = false;
+  private detected = false;
+  private finished = false;
+  private error: unknown;
+  terminal = false;
+  metrics: ChatMetrics = {};
+  constructor(private onContent: (content: string) => void = () => {}) {}
+  private accept(value: unknown) {
+    const chunk = object(value);
+    if (typeof chunk.model === "string" && /^[\w./:-]{1,120}$/.test(chunk.model))
+      this.metrics.model = chunk.model;
+    const usage = object(chunk.usage);
+    const detail = object(usage.completion_tokens_details);
+    for (const [key, count] of [
+      ["promptTokens", usage.prompt_tokens],
+      ["completionTokens", usage.completion_tokens],
+      ["reasoningTokens", detail.reasoning_tokens],
+    ] as const) {
+      if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0)
+        this.metrics[key] = count;
+    }
+    if (chunk.error) {
+      this.error = chunk.error;
+      this.terminal = true;
+      return;
+    }
+    const choice = object(Array.isArray(chunk.choices) ? chunk.choices[0] : null);
+    const delta = object(choice.delta ?? choice.message);
+    if (typeof delta.content === "string" && delta.content.length) {
+      this.content += delta.content;
+      this.onContent(delta.content);
+    }
+    if (choice.finish_reason === "length") throw new ProviderBodyError("output_truncated");
+    if (choice.finish_reason === "content_filter") throw new ProviderBodyError("output_filtered");
+    if (choice.finish_reason || choice.message) this.finished = true;
+  }
+  private event() {
+    if (!this.data.length) return;
+    const data = this.data.join("\n");
+    this.data = [];
+    if (data.trim() === "[DONE]") {
+      this.finished = true;
+      this.terminal = true;
+    } else this.accept(JSON.parse(data));
+  }
+  push(text: string) {
+    if (this.terminal) return;
+    this.buffer += text;
+    if (!this.detected) {
+      const first = this.buffer.trimStart()[0];
+      if (!first) return;
+      this.detected = true;
+      this.json = first === "{";
+    }
+    if (this.json) return;
+    let end: number;
+    while (!this.terminal && (end = this.buffer.indexOf("\n")) >= 0) {
+      const line = this.buffer.slice(0, end).replace(/\r$/, "");
+      this.buffer = this.buffer.slice(end + 1);
+      if (!line.trim()) this.event();
+      else if (line.startsWith("data:")) this.data.push(line.slice(5).trimStart());
+      else if (!line.startsWith(":") && !/^(event|id|retry):/.test(line))
+        throw new ProviderBodyError("invalid_stream_frame");
+    }
+  }
+  result() {
+    if (this.json) {
+      this.accept(JSON.parse(this.buffer));
+      this.buffer = "";
+    } else if (!this.terminal) {
+      this.push("\n\n");
+    }
+    if (this.error) return { error: this.error };
+    if (!this.finished || !this.content) throw new ProviderBodyError("incomplete_stream");
+    return { model: this.metrics.model, choices: [{ message: { content: this.content } }] };
+  }
+}
+
+export async function readChatBody(response: Response, signal: AbortSignal, decoder: ChatDecoder) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new ProviderBodyError("empty_response");
+  const cancel = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  const utf8 = new TextDecoder();
+  let bytes = 0;
+  try {
+    signal.throwIfAborted();
+    while (!decoder.terminal) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 8 * 1024 * 1024) throw new ProviderBodyError("response_too_large");
+      decoder.push(utf8.decode(value, { stream: true }));
+    }
+    decoder.push(utf8.decode());
+    return decoder.result();
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}

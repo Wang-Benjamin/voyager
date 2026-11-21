@@ -219,7 +219,9 @@ async function dispatch(
       );
     return request.headers.get("Accept")?.includes("application/x-ndjson")
       ? generationResponse(input, requestId, request.signal)
-      : Response.json({ itinerary: await generateTrip(input) });
+      : Response.json({
+          itinerary: await generateTrip(input, { signal: request.signal, requestId }),
+        });
   }
   if (method === "POST" && route === "planner/revise") {
     const input = z
@@ -247,7 +249,12 @@ async function dispatch(
         );
     }
     await consumeQuota(`revise_${user.uid}`, 5, "minute");
-    return Response.json(await reviseTrip(input.itinerary, input.dayIds, input.feedback));
+    return Response.json(
+      await reviseTrip(input.itinerary, input.dayIds, input.feedback, {
+        signal: request.signal,
+        requestId,
+      }),
+    );
   }
   if (route === "plans" && method === "GET") {
     requireProfile(user);

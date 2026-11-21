@@ -206,6 +206,106 @@ test("generation has an accessible animated journey and keeps inputs on failure"
   await expect(page.getByLabel("Destination", { exact: true })).toHaveValue("Lisbon, Portugal");
   await expect(page.getByLabel("Budget", { exact: true })).toHaveValue("450");
 });
+test("generation previews reset on repair, preserve inputs on failure, and can be cancelled", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = (input, init) => {
+      if (String(input).endsWith("/api/planner/generate")) {
+        let receive: (event: MessageEvent) => void;
+        const body = new ReadableStream({
+          start(controller) {
+            receive = (message) => {
+              if (message.data?.type !== "voyager-test-stream") return;
+              controller.enqueue(
+                new TextEncoder().encode(`${JSON.stringify(message.data.event)}\n`),
+              );
+              if (message.data.event.type === "error" || message.data.event.type === "result") {
+                window.removeEventListener("message", receive);
+                controller.close();
+              }
+            };
+            window.addEventListener("message", receive);
+          },
+          cancel() {
+            window.removeEventListener("message", receive);
+          },
+        });
+        if (init?.signal)
+          init.signal.addEventListener(
+            "abort",
+            () => {
+              window.removeEventListener("message", receive);
+            },
+            { once: true },
+          );
+        return Promise.resolve(
+          new Response(body, { headers: { "Content-Type": "application/x-ndjson" } }),
+        );
+      }
+      return original(input, init);
+    };
+  });
+  await page.goto("/");
+  await fillTrip(page);
+  await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
+  const progress = page.getByRole("region", { name: "Itinerary generation progress" });
+  await expect(progress).toBeVisible();
+  await expect(progress.getByRole("button", { name: "Stop planning", exact: true })).toBeFocused();
+  const emit = (event: unknown) =>
+    page.evaluate(
+      (event) => window.postMessage({ type: "voyager-test-stream", event }, location.origin),
+      event,
+    );
+  const date = dateAfter(localToday(), 7);
+  await emit({ type: "progress", stage: "planning_days" });
+  await emit({
+    type: "preview",
+    days: [
+      {
+        date,
+        title: "A preview-only museum day",
+        stops: [{ name: "A preview-only museum", startTime: "09:00" }],
+      },
+    ],
+  });
+  const preview = page.getByRole("region", { name: "Itinerary preview" });
+  await expect(preview).toContainText("A preview-only museum");
+  await expect(progress.getByRole("status")).toContainText("1 of 3 days");
+  await page.screenshot({ path: "/tmp/voyager-progressive-preview-desktop.png", fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(
+    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
+      .violations,
+  ).toEqual([]);
+  await page.screenshot({ path: "/tmp/voyager-progressive-preview.png", fullPage: true });
+  await emit({ type: "preview", days: [] });
+  await expect(preview).toHaveCount(0);
+  await emit({
+    type: "error",
+    status: 504,
+    error: {
+      code: "PROVIDER_TIMEOUT",
+      message: "The travel service took too long. Please try again.",
+    },
+  });
+  await expect(page.getByRole("alert").filter({ hasText: "took too long" })).toBeVisible();
+  await expect(page.getByLabel("Destination", { exact: true })).toHaveValue("Lisbon, Portugal");
+  await expect(page).toHaveURL("http://127.0.0.1:3100/");
+  await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
+  await expect(progress).toBeVisible();
+  await page.getByRole("button", { name: "Stop planning", exact: true }).click();
+  await expect(progress).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Build my itinerary", exact: true })).toBeFocused();
+  await emit({
+    type: "preview",
+    days: [{ date, title: "A late day", stops: [{ name: "A late stop", startTime: "09:00" }] }],
+  });
+  await expect(preview).toHaveCount(0);
+  await expect(page.getByLabel("Budget", { exact: true })).toHaveValue("450");
+});
 test("manual activities can be added, moved between days, and removed", async ({ page }) => {
   await sample(page);
   await page.getByRole("button", { name: "Add activity", exact: true }).click();
@@ -307,21 +407,29 @@ test("sharing, live collaboration, guest viewing, and revocation work together",
     ).toBeVisible();
     await ownerPage.getByRole("button", { name: "Share", exact: true }).click();
     await ownerPage.getByRole("button", { name: "Revoke all links", exact: true }).click();
-    await ownerPage
-      .getByRole("dialog")
-      .filter({ hasText: "Revoke all view-only links?" })
-      .getByRole("button", { name: "Revoke access", exact: true })
-      .click();
+    const revokeLinksDialog = ownerPage.getByRole("dialog", {
+      name: "Revoke all view-only links?",
+      exact: true,
+    });
+    await revokeLinksDialog.getByRole("button", { name: "Revoke access", exact: true }).click();
+    await expect(revokeLinksDialog).toBeHidden();
+    await expect(
+      ownerPage.getByRole("button", { name: "Revoke all links", exact: true }),
+    ).toHaveCount(0);
     await guestPage.reload();
     await expect(guestPage.getByRole("alert").filter({ hasText: "revoked" })).toBeVisible();
-    await ownerPage
-      .getByRole("button", { name: `Remove access for ${companion.username}`, exact: true })
-      .click();
-    await ownerPage
-      .getByRole("dialog")
-      .filter({ hasText: `Remove ${companion.username}` })
-      .getByRole("button", { name: "Revoke access", exact: true })
-      .click();
+    const removeCompanion = ownerPage.getByRole("button", {
+      name: `Remove access for ${companion.username}`,
+      exact: true,
+    });
+    await removeCompanion.click();
+    const revokeMemberDialog = ownerPage.getByRole("dialog", {
+      name: `Remove ${companion.username}'s access?`,
+      exact: true,
+    });
+    await revokeMemberDialog.getByRole("button", { name: "Revoke access", exact: true }).click();
+    await expect(revokeMemberDialog).toBeHidden();
+    await expect(removeCompanion).toHaveCount(0);
     expect((await editor.request.get(`/api/plans/${plan.id}`)).status()).toBe(404);
   } finally {
     await Promise.all([owner.close(), editor.close(), guest.close()]);

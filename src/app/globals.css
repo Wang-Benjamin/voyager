@@ -833,6 +833,7 @@ fieldset legend {
   padding: 64px 24px 24px;
   background: var(--surface);
   border-radius: inherit;
+  overflow-y: auto;
 }
 .generation-progress {
   width: 100%;
@@ -936,6 +937,40 @@ fieldset legend {
   background: var(--selected);
   border-color: #94bfc4;
   color: var(--primary-hover);
+}
+.generation-preview {
+  margin-top: 24px;
+  text-align: left;
+}
+.generation-preview > p {
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.generation-preview ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.generation-preview li {
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+.generation-preview h4 {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.generation-preview li p {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0;
+}
+.generation-cancel {
+  margin-top: 24px;
 }
 @keyframes plotting-route {
   0%,

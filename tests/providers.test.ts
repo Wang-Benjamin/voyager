@@ -13,8 +13,9 @@ const fetchMock = vi.fn<typeof fetch>();
 beforeEach(() => {
   vi.stubEnv("APP_MODE", "connected");
   vi.stubEnv("OPENROUTER_API_KEY", "test-only-placeholder-key");
-  vi.stubEnv("OPENROUTER_MODEL", "openrouter/free");
+  vi.stubEnv("OPENROUTER_MODEL", "inclusionai/ling-3.2-flash:free");
   vi.stubEnv("GOOGLE_MAPS_SERVER_API_KEY", "test-only-placeholder-key");
+  vi.spyOn(console, "info").mockImplementation(() => {});
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
   vi.mocked(consumeQuota).mockClear();
@@ -45,7 +46,7 @@ function validOutput() {
       title: "An easy day",
       activities: [
         {
-          candidateId: demoCandidates("Lisbon")!.candidates[0].id,
+          candidateId: "p1",
           description: "A suggested stop.",
           startTime: "09:00",
           duration: 60,
@@ -92,15 +93,124 @@ describe("bounded LLM inference", () => {
     expect(result.days).toHaveLength(3);
     expect(result.days[0].activities[0].costStatus).toBe("unknown");
     const input = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
-    expect(input.model).toBe("openrouter/free");
+    expect(input.model).toBe("inclusionai/ling-3.2-flash:free");
     expect(input.provider).toMatchObject({
       require_parameters: true,
       data_collection: "deny",
       zdr: true,
       max_price: { prompt: 0, completion: 0 },
+      sort: "throughput",
     });
+    expect(input.reasoning).toEqual({ enabled: false });
+    expect(input.max_tokens).toBeLessThan(4000);
+    const prompt = JSON.parse(input.messages[1].content);
+    expect(prompt.candidates[0].id).toBe("p1");
+    expect(prompt.candidates[0]).not.toHaveProperty("address");
+    expect(result.days[0].activities[0].placeId).toBe(demoCandidates("Lisbon")!.candidates[0].id);
     expect(input.response_format.type).toBe("json_schema");
     expect(consumeQuota).toHaveBeenCalledWith("llm", 40);
+  });
+  it("previews completed days before the full response and logs timing without private input", async () => {
+    let upstream!: ReadableStreamDefaultController<Uint8Array>;
+    fetchMock.mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(value) {
+            upstream = value;
+          },
+        }),
+      ),
+    );
+    let previewed!: () => void;
+    const firstPreview = new Promise<void>((resolve) => {
+      previewed = resolve;
+    });
+    const previews: unknown[] = [];
+    let complete = false;
+    const generation = generateTrip(
+      { ...defaultTripInput(), notes: "confidential-family-note" },
+      {
+        requestId: "test-request",
+        onPreview(days) {
+          previews.push(days);
+          previewed();
+        },
+      },
+    ).then((result) => {
+      complete = true;
+      return result;
+    });
+    const output = JSON.stringify(validOutput());
+    const split = output.indexOf('},{"date"') + 1;
+    const send = (part: string) =>
+      upstream.enqueue(
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({ model: "test/free", choices: [{ delta: { content: part } }] })}\n\n`,
+        ),
+      );
+    send(output.slice(0, split));
+    await firstPreview;
+    expect(complete).toBe(false);
+    expect(previews[0]).toMatchObject([
+      {
+        date: defaultTripInput().startDate,
+        stops: [{ name: demoCandidates("Lisbon")!.candidates[0].name }],
+      },
+    ]);
+    send(output.slice(split));
+    upstream.enqueue(
+      new TextEncoder().encode(
+        'data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":50}}\n\ndata: [DONE]\n\n',
+      ),
+    );
+    await expect(generation).resolves.toHaveProperty("schemaVersion", 1);
+    const logs = vi.mocked(console.info).mock.calls.map(([value]) => JSON.parse(value));
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "llm_request_completed",
+        model: "test/free",
+        firstContentMs: expect.any(Number),
+        promptTokens: 100,
+        completionTokens: 50,
+      }),
+    );
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "itinerary_generation_completed",
+        stages: expect.objectContaining({
+          finding_places: expect.any(Number),
+          planning_days: expect.any(Number),
+        }),
+      }),
+    );
+    expect(JSON.stringify(logs)).not.toContain("confidential-family-note");
+  });
+  it("clears provisional days before a repair and scopes revision context to selected dates", async () => {
+    const trip = makeDemoTrip(defaultTripInput())!;
+    const output = validOutput();
+    output.days = output.days.slice(0, 1);
+    const invalid = { ...output, limitations: Array(5).fill("too many limitations") };
+    fetchMock.mockResolvedValueOnce(response(invalid)).mockResolvedValueOnce(response(output));
+    const previews: unknown[] = [];
+    await expect(
+      generateTrip(
+        { ...defaultTripInput(), endDate: defaultTripInput().startDate },
+        {
+          onPreview(days) {
+            previews.push(days);
+          },
+        },
+      ),
+    ).resolves.toHaveProperty("schemaVersion", 1);
+    expect(previews).toContainEqual([]);
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValue(response(output));
+    await reviseTrip(trip, [trip.days[0].id], "More museums please");
+    const prompt = JSON.parse(
+      JSON.parse(fetchMock.mock.calls[0][1]!.body as string).messages[1].content,
+    );
+    expect(prompt.currentItinerary.days).toHaveLength(1);
+    expect(prompt.currentItinerary.days[0].date).toBe(trip.days[0].date);
   });
   it("repairs malformed output once and never enters an unbounded loop", async () => {
     fetchMock
@@ -134,7 +244,7 @@ describe("bounded LLM inference", () => {
       code: "FREE_MODEL_REQUIRED",
     });
     expect(fetchMock).not.toHaveBeenCalled();
-    vi.stubEnv("OPENROUTER_MODEL", "openrouter/free");
+    vi.stubEnv("OPENROUTER_MODEL", "inclusionai/ling-3.2-flash:free");
     fetchMock.mockResolvedValue(new Response("{}", { status: 429 }));
     await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
       code: "PROVIDER_LIMIT",

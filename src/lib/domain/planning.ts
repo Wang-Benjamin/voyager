@@ -1,8 +1,19 @@
-import { tripInputSchema, dateSchema } from "./schema";
+import { z } from "zod";
+import { tripInputSchema, dateSchema, timeSchema } from "./schema";
 
 export const planningStages = ["finding_places", "planning_days", "checking_plan"] as const;
 export type PlanningStage = (typeof planningStages)[number];
 export type CitySuggestion = { id: string; label: string };
+export const planningClientTimeout = 130000;
+export const planningPreviewSchema = z.object({
+  date: dateSchema,
+  title: z.string().max(120),
+  stops: z
+    .array(z.object({ name: z.string().max(160), startTime: timeSchema }))
+    .min(1)
+    .max(8),
+});
+export type PlanningPreview = z.infer<typeof planningPreviewSchema>;
 
 export function localToday(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
