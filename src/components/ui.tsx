@@ -9,7 +9,41 @@ import {
 } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as SelectPrimitive from "@radix-ui/react-select";
-import { X, ChevronDown, Check, LoaderCircle, AlertCircle, Eye, EyeOff } from "lucide-react";
+import { X, ChevronDown, Check, LoaderCircle, AlertCircle, Eye, EyeOff, Info } from "lucide-react";
+
+export function InfoTip({ label, children }: { label: string; children: ReactNode }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  return (
+    <span
+      className="info-tip"
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+    >
+      <button
+        type="button"
+        className="info-tip-trigger"
+        aria-label={label}
+        aria-describedby={open ? id : undefined}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onClick={() => setOpen(true)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+          }
+        }}
+      >
+        <Info size={16} />
+      </button>
+      <span role="tooltip" id={id} hidden={!open}>
+        {children}
+      </span>
+    </span>
+  );
+}
 
 export function Spinner({ label = "Loading" }: { label?: string }) {
   return <LoaderCircle size={18} className="spinner" aria-label={label} role="status" />;
@@ -63,6 +97,7 @@ export function PasswordInput(props: ComponentProps<"input">) {
 }
 export function Field({
   label,
+  labelAccessory,
   id,
   error,
   hint,
@@ -70,6 +105,7 @@ export function Field({
   className = "",
 }: {
   label: string;
+  labelAccessory?: ReactNode;
   id: string;
   error?: string;
   hint?: string;
@@ -89,7 +125,10 @@ export function Field({
       : children;
   return (
     <div className={`field ${className}`}>
-      <label htmlFor={id}>{label}</label>
+      <div className="field-label">
+        <label htmlFor={id}>{label}</label>
+        {labelAccessory}
+      </div>
       {control}
       {error ? (
         <span id={`${id}-error`} className="field-error" role="alert">

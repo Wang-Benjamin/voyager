@@ -33,6 +33,8 @@ Semantic buttons and links, visible keyboard focus, hover and pressed feedback, 
 
 ## Dataset navigation
 
+Destination autocomplete is owned by `DestinationSearch`: debounce 300ms, require two characters, abort superseded requests, ignore stale completions, support IME composition and keyboard selection, and retain manual city entry if suggestions fail. City queries are transient form state. Budget help opens on hover, keyboard focus, or tap and closes with Escape or leaving the trigger. New planning dates start empty; end selection follows a valid start date and allows at most 14 inclusive days. The server validates new generation dates against today in the browser's IANA time zone; historical saved trips retain their original dates.
+
 Saved trips are bounded to the latest 100 accessible plans, sorted by update time, and filtered locally. The query is transient account-specific state and deliberately kept out of URLs. Empty, no-results, loading, and retry states are distinct. Lists use native document scrolling.
 
 ## Flow ledger
@@ -55,6 +57,8 @@ Home, saved trips, account, trip, and share pages have descriptive titles. Route
 Radix Dialog is the only modal primitive. Delete requires explicit confirmation. Sharing form submission explicitly confirms the selected permission; revocation is labeled with its consequence. Notifications use a shared polite live region; field errors remain inline. Z-index: header 20, select/menu 60, dialog 80, notification 100. Drafts persist in sessionStorage; unsynced saved edits remain available for retry or discard. Real page unload uses beforeunload only when work could be lost.
 
 ## Async and resilience
+
+Generation streams actual `finding_places`, `planning_days`, and `checking_plan` events over NDJSON, followed by a validated result or readable error. The loading journey is indeterminate, honors reduced motion, and does not invent percentages. Disable repeated submissions and preserve preferences on failure. OpenRouter SSE is decoded separately from the app's NDJSON protocol; keepalive comments, body timeouts, interrupted frames, and errors inside HTTP 200 responses have explicit handling.
 
 Saved edits are pessimistic with a locally retained draft. Every commit has an idempotency key and expected revision. On conflict, retain local work and offer loading the newest saved version; no silent overwrite. Abort stale map/detail requests. Shared pages poll only while visible; authenticated connected mode uses Firestore listeners. Local edits are never replaced by incoming snapshots while a save or recovery is pending. Authorization failure stops mutation and prompts reauthentication. All requests have bounded timeouts.
 

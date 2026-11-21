@@ -15,6 +15,9 @@ import { retrievePlaces } from "./places";
 import { providerJson } from "./http";
 import { consumeQuota } from "./quotas";
 import { AppError } from "./errors";
+import { type PlanningStage } from "../domain/planning";
+
+type GenerationOptions = { onProgress?: (stage: PlanningStage) => void; signal?: AbortSignal };
 
 const outputActivity = z
   .object({
@@ -51,6 +54,7 @@ async function askModel(
   candidates: PlaceCandidate[],
   dates: string[],
   context?: { trip: Itinerary; feedback: string },
+  options: GenerationOptions = {},
 ): Promise<ModelOutput> {
   const model = process.env.OPENROUTER_MODEL || "openrouter/free";
   if (model !== "openrouter/free" && !model.endsWith(":free"))
@@ -89,11 +93,14 @@ async function askModel(
     },
   ];
   for (let attempt = 0; attempt < 2; attempt++) {
+    options.signal?.throwIfAborted();
+    options.onProgress?.("planning_days");
     await consumeQuota("llm", limit("LLM_DAILY_LIMIT", 40));
     const response = await providerJson<Completion>(
       `${process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1"}/chat/completions`,
       {
         method: "POST",
+        signal: options.signal,
         headers: {
           Authorization: `Bearer ${required("OPENROUTER_API_KEY")}`,
           "Content-Type": "application/json",
@@ -101,6 +108,7 @@ async function askModel(
         },
         body: JSON.stringify({
           model,
+          stream: true,
           messages,
           max_tokens: 12000,
           temperature: 0.3,
@@ -117,7 +125,9 @@ async function askModel(
         }),
       },
       40000,
+      "chat-stream",
     );
+    options.onProgress?.("checking_plan");
     try {
       const content = response.choices?.[0]?.message?.content;
       if (!content) throw new Error("Empty response");
@@ -196,8 +206,13 @@ function hydrate(
     }),
   }));
 }
-export async function generateTrip(input: TripInput): Promise<Itinerary> {
+export async function generateTrip(
+  input: TripInput,
+  options: GenerationOptions = {},
+): Promise<Itinerary> {
+  options.onProgress?.("finding_places");
   if (isDemo()) {
+    options.onProgress?.("planning_days");
     const sample = makeDemoTrip(input);
     if (!sample)
       throw new AppError(
@@ -207,6 +222,7 @@ export async function generateTrip(input: TripInput): Promise<Itinerary> {
         false,
         { destination: "Try Lisbon, Paris, or Tokyo in demo mode." },
       );
+    options.onProgress?.("checking_plan");
     return itinerarySchema.parse(sample);
   }
   const collection = await retrievePlaces(input);
@@ -214,6 +230,8 @@ export async function generateTrip(input: TripInput): Promise<Itinerary> {
     input,
     collection.candidates,
     tripDates(input.startDate, input.endDate),
+    undefined,
+    options,
   );
   if (output.clarification) throw new AppError(422, "CLARIFICATION", output.clarification);
   const now = new Date().toISOString();

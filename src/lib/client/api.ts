@@ -1,4 +1,59 @@
 "use client";
+import { planningStages, type PlanningStage } from "../domain/planning";
+import { itinerarySchema } from "../domain/schema";
+
+export async function readPlanningStream(
+  response: Response,
+  onProgress: (stage: PlanningStage) => void,
+) {
+  const reader = response.body?.getReader();
+  if (!reader)
+    throw new ApiError("The connection closed before your trip was ready. Please try again.");
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result: { itinerary: ReturnType<typeof itinerarySchema.parse> } | undefined;
+  let bytes = 0;
+  function line(text: string) {
+    if (!text.trim()) return;
+    const event = JSON.parse(text);
+    if (event.type === "progress" && planningStages.includes(event.stage)) onProgress(event.stage);
+    else if (event.type === "result")
+      result = { itinerary: itinerarySchema.parse(event.itinerary) };
+    else if (event.type === "error")
+      throw new ApiError(
+        event.error?.message ?? "Your trip couldn't be completed. Please try again.",
+        event.error?.code,
+        event.status,
+        event.error?.fields,
+        event.error?.retryable,
+      );
+  }
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 1024 * 1024)
+        throw new ApiError("This trip response was too large. Try fewer days.");
+      buffer += decoder.decode(value, { stream: true });
+      let end: number;
+      while ((end = buffer.indexOf("\n")) >= 0) {
+        line(buffer.slice(0, end));
+        buffer = buffer.slice(end + 1);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) line(buffer);
+    if (!result)
+      throw new ApiError(
+        "The connection closed before your trip was ready. Your preferences are kept here. Please try again.",
+      );
+    return result;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 
 export class ApiError extends Error {
   constructor(
@@ -13,9 +68,17 @@ export class ApiError extends Error {
 }
 export async function api<T>(
   path: string,
-  options: { method?: string; body?: unknown; signal?: AbortSignal; timeout?: number } = {},
+  options: {
+    method?: string;
+    body?: unknown;
+    signal?: AbortSignal;
+    timeout?: number;
+    onProgress?: (stage: PlanningStage) => void;
+  } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
+  headers.Accept = options.onProgress ? "application/x-ndjson" : "application/json";
+  headers["X-Voyager-Timezone"] = Intl.DateTimeFormat().resolvedOptions().timeZone;
   if (process.env.NEXT_PUBLIC_APP_MODE === "connected") {
     const { firebaseAuth } = await import("./firebase");
     const user = firebaseAuth().currentUser;
@@ -33,6 +96,12 @@ export async function api<T>(
       credentials: "same-origin",
       cache: "no-store",
     });
+    if (
+      response.ok &&
+      options.onProgress &&
+      response.headers.get("Content-Type")?.includes("application/x-ndjson")
+    )
+      return (await readPlanningStream(response, options.onProgress)) as T;
     const data = await response.json();
     if (!response.ok)
       throw new ApiError(

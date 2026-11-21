@@ -70,6 +70,8 @@ Controls use 8px corners, panels 12px, and dialogs 20px. Only avatars and stop m
 
 Buttons have primary, secondary, ghost, and danger variants with stable busy geometry. Inputs, selects, inline errors, dialogs, and status messages use shared primitives. Native date and time pickers intentionally retain platform-owned popup geometry. Authored selects use Radix and match the trigger width.
 
+Destination search uses an authored combobox with a matching-width suggestion list, keyboard selection, and clear control. New city and date fields start empty. Native calendar limits exclude past start dates and end dates outside the inclusive 14-day window. Budget scope is an info tooltip beside the label, also reachable by focus/tap. Generation uses a travel-route animation with actual stage labels; it never claims a numeric completion percentage. Reduced motion shows a static route.
+
 Inputs and select triggers share `--control-height: 48px`. The shared `--ease` is `cubic-bezier(0.22, 1, 0.36, 1)` with 160ms feedback. Hover changes surface or border; focus remains visible; disabled actions cannot fire. Use an app-owned spinner for loading. Notifications are polite live regions; errors needing action remain inline. Honor reduced motion. Every drag operation also has move buttons.
 
 The first username letter, uppercased, is the only account avatar. Do not offer an image upload. Show cost estimates and unknown values plainly; zero is a known free activity, not missing data.

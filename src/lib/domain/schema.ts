@@ -43,11 +43,14 @@ export const tripInputSchema = z
     startDate: dateSchema,
     endDate: dateSchema,
     travelers: z
-      .number()
+      .number({ error: "Enter the number of travelers." })
       .int()
       .min(1, "Add at least one traveler.")
       .max(50, "Use 50 travelers or fewer."),
-    budget: z.number().positive("Enter a budget greater than zero.").max(10000000),
+    budget: z
+      .number({ error: "Enter a budget amount." })
+      .positive("Enter a budget greater than zero.")
+      .max(10000000, "Use a budget of 10,000,000 or less."),
     currency: z.enum(currencies),
     budgetBasis: z.enum(["group", "person"]),
     interests: z.array(z.enum(activityCategories)).max(7),

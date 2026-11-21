@@ -15,6 +15,39 @@ afterEach(() => {
 const logs = () => vi.mocked(console.error).mock.calls.map(([message]) => JSON.parse(message));
 
 describe("provider failure diagnostics", () => {
+  it("reports body timeouts as timeouts rather than unreadable JSON", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new DOMException("private details", "TimeoutError"));
+          },
+        }),
+      ),
+    );
+    await expect(
+      providerJson("https://openrouter.ai/api/v1/chat/completions"),
+    ).rejects.toMatchObject({ code: "PROVIDER_TIMEOUT", status: 504 });
+    expect(logs()[0]).toMatchObject({ provider: "openrouter", status: 200, reasons: ["timeout"] });
+  });
+  it("decodes OpenRouter keepalives and preserves errors sent after HTTP 200", async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          ': OPENROUTER PROCESSING\n\ndata: {"error":{"code":429,"message":"Rate limit; private request"}}\n\n',
+          { headers: { "Content-Type": "text/event-stream" } },
+        ),
+    );
+    await expect(
+      providerJson("https://openrouter.ai/api/v1/chat/completions", {}, 12000, "chat-stream"),
+    ).rejects.toMatchObject({ code: "PROVIDER_LIMIT", status: 429 });
+    expect(logs()[0]).toMatchObject({
+      provider: "openrouter",
+      status: 200,
+      reasons: ["rate_limit"],
+    });
+    expect(JSON.stringify(logs())).not.toContain("private request");
+  });
   it("classifies guardrail metadata without copying metadata into logs", async () => {
     fetchMock.mockResolvedValue(
       Response.json(

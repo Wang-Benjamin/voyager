@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import {
   activitySchema,
   itinerarySchema,
-  tripInputSchema,
   usernameSchema,
   type Plan,
   type Profile,
@@ -36,6 +35,9 @@ import { generateTrip, reviseTrip } from "@/lib/server/planner";
 import { resolvePlace } from "@/lib/server/places";
 import { googleDetails, googleRoute } from "@/lib/server/google";
 import { consumeQuota, ipKey } from "@/lib/server/quotas";
+import { planningInputSchema, todayInZone } from "@/lib/domain/planning";
+import { suggestCities } from "@/lib/server/cities";
+import { generationResponse } from "@/lib/server/generation-response";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -142,10 +144,16 @@ async function dispatch(
   request: NextRequest,
   user: RequestUser,
   path: string[],
+  requestId: string,
 ): Promise<Response> {
   const method = request.method;
   const route = path.join("/");
   if (method === "GET" && route === "config") return Response.json(publicConfig());
+  if (method === "GET" && route === "destinations") {
+    const query = z.string().trim().min(2).max(100).parse(request.nextUrl.searchParams.get("q"));
+    await consumeQuota(`cities_${user.uid}`, 40, "minute");
+    return Response.json({ suggestions: await suggestCities(query) });
+  }
   if (method === "GET" && route === "session")
     return Response.json({
       profile: user.profile,
@@ -200,14 +208,18 @@ async function dispatch(
     return Response.json({ profile: await updateProfile(user, input.username, email) });
   }
   if (method === "POST" && route === "planner/generate") {
-    const input = tripInputSchema.parse(await body(request));
+    const input = planningInputSchema(todayInZone(request.headers.get("X-Voyager-Timezone"))).parse(
+      await body(request),
+    );
     await consumeQuota(`plan_${user.uid}`, 5, "minute");
     if (!isDemo())
       await consumeQuota(
         `planner_ip_${ipKey(request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown")}`,
         10,
       );
-    return Response.json({ itinerary: await generateTrip(input) });
+    return request.headers.get("Accept")?.includes("application/x-ndjson")
+      ? generationResponse(input, requestId, request.signal)
+      : Response.json({ itinerary: await generateTrip(input) });
   }
   if (method === "POST" && route === "planner/revise") {
     const input = z
@@ -428,7 +440,7 @@ async function handler(request: NextRequest) {
     sameOrigin(request);
     const user = await requestUser(request);
     const path = request.nextUrl.pathname.replace(/^\/api\//, "").split("/");
-    const response = await dispatch(request, user, path);
+    const response = await dispatch(request, user, path, requestId);
     response.headers.set("Cache-Control", "no-store, private");
     response.headers.set("X-Request-Id", requestId);
     if (user.cookie && !response.headers.has("Set-Cookie"))

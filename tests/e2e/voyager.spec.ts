@@ -3,6 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { randomUUID } from "node:crypto";
 import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
 import { toItinerary } from "../../src/lib/domain/itinerary";
+import { dateAfter, localToday } from "../../src/lib/domain/planning";
 import { type Plan } from "../../src/lib/domain/schema";
 
 const unique = () => `Traveler_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
@@ -20,8 +21,15 @@ async function saveFixture(context: BrowserContext) {
   expect(response.ok()).toBeTruthy();
   return (await response.json()).plan as Plan;
 }
+async function fillTrip(page: Page) {
+  const start = dateAfter(localToday(), 7);
+  await page.getByLabel("Destination", { exact: true }).fill("Lisbon, Portugal");
+  await page.getByLabel("Start date", { exact: true }).fill(start);
+  await page.getByLabel("End date", { exact: true }).fill(dateAfter(start, 2));
+}
 async function sample(page: Page) {
   await page.goto("/");
+  await fillTrip(page);
   await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Lisbon, at your pace", exact: true }),
@@ -38,6 +46,7 @@ test("planner validation preserves input and offers a usable sample", async ({ p
   await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
   await expect(page.getByText("Enter a destination.", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Budget", { exact: true })).toHaveValue("450");
+  await fillTrip(page);
   await page.getByLabel("Destination", { exact: true }).fill("Unknown sample city");
   await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "local sample supports" })).toBeVisible();
@@ -47,6 +56,155 @@ test("planner validation preserves input and offers a usable sample", async ({ p
     page.getByRole("heading", { name: "Lisbon, at your pace", exact: true }),
   ).toBeVisible();
   expect(external).toEqual([]);
+});
+test("city suggestions support keyboard selection, clearing, and failure recovery", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const city = page.getByRole("combobox", { name: "Destination", exact: true });
+  await expect(city).toHaveValue("");
+  await city.fill("Lis");
+  await expect(page.getByRole("option", { name: "Lisbon, Portugal", exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(
+    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
+      .violations,
+  ).toEqual([]);
+  await city.press("ArrowDown");
+  await city.press("Enter");
+  await expect(city).toHaveValue("Lisbon, Portugal");
+  await expect(city).toBeFocused();
+  await page.getByRole("button", { name: "Clear destination", exact: true }).click();
+  await expect(city).toHaveValue("");
+  await expect(city).toBeFocused();
+  await page.route("**/api/destinations?*", (route) => route.abort());
+  await city.fill("Paris");
+  await expect(
+    page.getByRole("status").filter({ hasText: "Suggestions are unavailable" }),
+  ).toBeVisible();
+  await expect(city).toHaveValue("Paris");
+});
+test("late city responses never replace newer suggestions", async ({ page }) => {
+  let release!: () => void;
+  let started!: () => void;
+  let completed!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const firstStarted = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const firstComplete = new Promise<void>((resolve) => {
+    completed = resolve;
+  });
+  await page.route("**/api/destinations?*", async (route) => {
+    if (new URL(route.request().url()).searchParams.get("q") === "Li") {
+      started();
+      await hold;
+      try {
+        await route.fulfill({
+          json: { suggestions: [{ id: "lisbon", label: "Lisbon, Portugal" }] },
+        });
+      } catch {
+      } finally {
+        completed();
+      }
+    } else await route.fulfill({ json: { suggestions: [{ id: "tokyo", label: "Tokyo, Japan" }] } });
+  });
+  await page.goto("/");
+  const city = page.getByRole("combobox", { name: "Destination", exact: true });
+  await city.fill("Li");
+  await firstStarted;
+  await city.fill("Tok");
+  await expect(page.getByRole("option", { name: "Tokyo, Japan", exact: true })).toBeVisible();
+  release();
+  await firstComplete;
+  await expect(page.getByRole("option", { name: "Lisbon, Portugal", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("option", { name: "Tokyo, Japan", exact: true })).toBeVisible();
+});
+test("new trips start blank and constrain dates to today and fourteen days", async ({ page }) => {
+  await page.goto("/");
+  const start = page.getByLabel("Start date", { exact: true });
+  const end = page.getByLabel("End date", { exact: true });
+  await expect(start).toHaveValue("");
+  await expect(end).toHaveValue("");
+  await expect(start).toHaveAttribute("min", localToday());
+  await expect(end).toBeDisabled();
+  await fillTrip(page);
+  const selected = await start.inputValue();
+  await expect(end).toHaveAttribute("min", selected);
+  await expect(end).toHaveAttribute("max", dateAfter(selected, 13));
+  await end.fill(dateAfter(selected, 14));
+  await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
+  await expect(page.getByText("Plan up to 14 days at a time.", { exact: true })).toBeVisible();
+  await start.fill(dateAfter(localToday(), -1));
+  await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
+  await expect(page.getByText("Choose today or a future date.", { exact: true })).toBeVisible();
+});
+test("budget help is tucked into its label and empty amounts have readable errors", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(
+    page.getByText("Choose your destination, dates, and travel preferences", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByText("Try Lisbon, Paris, or Tokyo in the local demo.", { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("Whole group", { exact: true })).toBeChecked();
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await page.getByRole("button", { name: "What does the budget include?", exact: true }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Activities, meals, and local transport");
+  await fillTrip(page);
+  await page.getByLabel("Budget", { exact: true }).fill("");
+  await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
+  await expect(page.getByText("Enter a budget amount.", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Budget", { exact: true })).toBeFocused();
+});
+test("generation has an accessible animated journey and keeps inputs on failure", async ({
+  page,
+}) => {
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  await page.route("**/api/planner/generate", async (route) => {
+    await held;
+    await route.fulfill({
+      contentType: "application/x-ndjson",
+      body:
+        JSON.stringify({
+          type: "error",
+          status: 504,
+          error: {
+            code: "PROVIDER_TIMEOUT",
+            message: "The travel service took too long. Try again in a moment.",
+          },
+        }) + "\n",
+    });
+  });
+  await page.goto("/");
+  await fillTrip(page);
+  await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
+  const progress = page.getByRole("region", { name: "Itinerary generation progress", exact: true });
+  await expect(progress).toBeVisible();
+  await expect(progress.getByRole("status")).toContainText("Finding your stops");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(
+    await page
+      .locator(".journey-traveler")
+      .evaluate((element) => getComputedStyle(element).animationName),
+  ).toBe("none");
+  expect(
+    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
+      .violations,
+  ).toEqual([]);
+  await page.screenshot({ path: "/tmp/voyager-generation.png", fullPage: true });
+  finish();
+  await expect(page.getByRole("alert").filter({ hasText: "took too long" })).toBeVisible();
+  await expect(page.getByLabel("Destination", { exact: true })).toHaveValue("Lisbon, Portugal");
+  await expect(page.getByLabel("Budget", { exact: true })).toHaveValue("450");
 });
 test("manual activities can be added, moved between days, and removed", async ({ page }) => {
   await sample(page);
@@ -227,6 +385,7 @@ test("desktop and phone layouts remain accessible without overflow", async ({ pa
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();
   expect(plannerAudit.violations).toEqual([]);
+  await fillTrip(page);
   await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
   await expect(page.locator(".timeline-item")).toHaveCount(4);
   await page.setViewportSize({ width: 1536, height: 1024 });

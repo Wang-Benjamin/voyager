@@ -57,6 +57,35 @@ function validOutput() {
   };
 }
 describe("bounded LLM inference", () => {
+  it("generates a validated itinerary from an HTTP 200 SSE response with keepalives", async () => {
+    const content = JSON.stringify(validOutput());
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          ": OPENROUTER PROCESSING\n\n" +
+            content
+              .match(/.{1,120}/gs)!
+              .map(
+                (part) =>
+                  `data: ${JSON.stringify({ choices: [{ delta: { content: part } }] })}\n\n`,
+              )
+              .join("") +
+            "data: [DONE]\n\n",
+          { headers: { "Content-Type": "text/event-stream" } },
+        ),
+    );
+    const stages: string[] = [];
+    const result = await generateTrip(defaultTripInput(), {
+      onProgress: (stage) => stages.push(stage),
+    });
+    expect(result.days).toHaveLength(3);
+    expect(stages).toEqual(["finding_places", "planning_days", "checking_plan"]);
+    expect(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).stream).toBe(true);
+    expect(new Headers(fetchMock.mock.calls[0][1]!.headers).get("Accept")).toBe(
+      "text/event-stream",
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   it("requires free, schema-capable, no-retention routing and source IDs", async () => {
     fetchMock.mockResolvedValue(response(validOutput()));
     const result = await generateTrip(defaultTripInput());
@@ -147,15 +176,15 @@ describe("Google enrichment", () => {
       );
     const result = await googleDetails(activity, false);
     expect(result.rating).toBe(4.5);
-    const headers = fetchMock.mock.calls[1][1]!.headers as Record<string, string>;
-    expect(headers["X-Goog-FieldMask"]).toContain("rating");
-    expect(headers["X-Goog-FieldMask"]).not.toContain("reviews");
+    const headers = new Headers(fetchMock.mock.calls[1][1]!.headers);
+    expect(headers.get("X-Goog-FieldMask")).toContain("rating");
+    expect(headers.get("X-Goog-FieldMask")).not.toContain("reviews");
     fetchMock.mockClear();
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ id: "test_place", reviews: [] })));
     await googleDetails({ ...activity, googlePlaceId: "test_place" }, true);
-    expect(
-      (fetchMock.mock.calls[0][1]!.headers as Record<string, string>)["X-Goog-FieldMask"],
-    ).toContain("reviews");
+    expect(new Headers(fetchMock.mock.calls[0][1]!.headers).get("X-Goog-FieldMask")).toContain(
+      "reviews",
+    );
     expect(consumeQuota).toHaveBeenCalledWith("google_reviews", 700, "month");
   });
 });

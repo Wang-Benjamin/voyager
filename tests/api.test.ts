@@ -20,6 +20,7 @@ function request(
   payload?: unknown,
   cookie = "",
   origin = "http://localhost:3000",
+  headers: Record<string, string> = {},
 ) {
   const req = new NextRequest(`http://localhost:3000/api/${path}`, {
     method,
@@ -27,6 +28,7 @@ function request(
       "Content-Type": "application/json",
       Origin: origin,
       ...(cookie ? { Cookie: cookie } : {}),
+      ...headers,
     },
     body: payload === undefined ? undefined : JSON.stringify(payload),
   });
@@ -54,6 +56,51 @@ afterAll(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 describe("authenticated plan boundaries", () => {
+  it("rejects past generation dates and supports real progress events", async () => {
+    expect(
+      (
+        await request("planner/generate", "POST", {
+          ...defaultTripInput(),
+          startDate: "2000-01-01",
+          endDate: "2000-01-02",
+        })
+      ).status,
+    ).toBe(400);
+    const stream = await request(
+      "planner/generate",
+      "POST",
+      defaultTripInput(),
+      "",
+      "http://localhost:3000",
+      { Accept: "application/x-ndjson", "X-Voyager-Timezone": "America/Chicago" },
+    );
+    expect(stream.headers.get("Content-Type")).toContain("application/x-ndjson");
+    const events = (await stream.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(events.filter((event) => event.type === "progress").map((event) => event.stage)).toEqual(
+      ["finding_places", "planning_days", "checking_plan"],
+    );
+    expect(events.at(-1).type).toBe("result");
+    const failure = await request(
+      "planner/generate",
+      "POST",
+      { ...defaultTripInput(), destination: "Unknown" },
+      "",
+      "http://localhost:3000",
+      { Accept: "application/x-ndjson" },
+    );
+    const errors = (await failure.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(errors.at(-1)).toMatchObject({
+      type: "error",
+      status: 422,
+      error: { code: "DEMO_DESTINATION" },
+    });
+  });
   it("rejects guest persistence, cross-origin mutation, and unexpected ownership fields", async () => {
     const trip = makeDemoTrip(defaultTripInput())!;
     expect(
