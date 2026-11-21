@@ -26,7 +26,7 @@ import {
   ArrowUp,
   ArrowDown,
   Trash2,
-  Sparkles,
+  RefreshCw,
   MapPin,
   Utensils,
   Landmark,
@@ -47,6 +47,15 @@ const categoryIcons = {
   shopping: ShoppingBag,
   sightseeing: Camera,
   other: MapPin,
+};
+const categoryLabels: Record<Activity["category"], string> = {
+  food: "Food & drink",
+  museum: "Museum",
+  culture: "Culture",
+  nature: "Nature",
+  shopping: "Shopping",
+  sightseeing: "Sightseeing",
+  other: "Other",
 };
 type Props = {
   trip: Itinerary;
@@ -82,8 +91,8 @@ function ActivityRow({ activity, index, ...props }: Props & { activity: Activity
       <div className="activity-content">
         <div className="activity-topline">
           <span className="category-label">
-            <Icon size={13} />
-            {activity.category === "food" ? "Food & drink" : activity.category}
+            <Icon size={16} />
+            {categoryLabels[activity.category]}
           </span>
           {props.editable ? (
             <div className="activity-controls">
@@ -134,7 +143,7 @@ function ActivityRow({ activity, index, ...props }: Props & { activity: Activity
                       className="dropdown-item"
                       onSelect={() => props.onReplace(activity)}
                     >
-                      <Sparkles size={15} />
+                      <RefreshCw size={16} />
                       Find an alternative
                     </Dropdown.Item>
                     <Dropdown.Separator className="dropdown-separator" />
@@ -225,7 +234,7 @@ export function Timeline(props: Props) {
       {!props.day.activities.length ? (
         <div className="day-empty">
           <MapPin size={30} />
-          <h3>A little room to explore</h3>
+          <h3>No activities yet</h3>
           <p>
             {props.editable
               ? "Add the first stop for this day."

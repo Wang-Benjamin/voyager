@@ -32,7 +32,7 @@ export function ProposalDialog({
   );
   return (
     <Modal
-      title={manual ? "Review the new order" : "A fresh take on your trip"}
+      title={manual ? "Review the new order" : "Review itinerary changes"}
       description={summary}
       onClose={onClose}
       busy={busy}

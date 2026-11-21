@@ -8,7 +8,6 @@ import {
   Share2,
   CalendarDays,
   Users,
-  Sparkles,
   ArrowRight,
   Check,
   Wallet,
@@ -682,10 +681,9 @@ export function TripWorkspace({
       {editable ? (
         <section className="revision-bar" aria-labelledby="revision-heading">
           <div className="revision-intro">
-            <Sparkles size={28} strokeWidth={1.5} />
             <div>
-              <h2 id="revision-heading">A little more you.</h2>
-              <p>Tell us what you’d like to change.</p>
+              <h2 id="revision-heading">Adjust your itinerary</h2>
+              <p>Describe what you’d like to change</p>
             </div>
           </div>
           <form

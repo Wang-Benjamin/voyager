@@ -5,7 +5,6 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import {
   ArrowRight,
   Compass,
-  Sparkles,
   Check,
   ChevronDown,
   MapPin,
@@ -83,7 +82,7 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
     <div className="page planner-page">
       <div className="page-heading">
         <h1>Where are we going?</h1>
-        <p>A few details, a little inspiration, and a trip that fits you.</p>
+        <p>Choose your destination, dates, and travel preferences</p>
       </div>
       <div className="planner-grid">
         <form noValidate className="planner-form" onSubmit={handleSubmit(generate)}>
@@ -182,7 +181,7 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
               Per person
             </label>
           </fieldset>
-          <p className="field-hint budget-hint">Activities, meals, and local transport.</p>
+          <p className="field-hint budget-hint">Activities, meals, and local transport</p>
           <fieldset className="interest-section">
             <legend>What do you enjoy?</legend>
             <div className="interest-options">
@@ -295,13 +294,12 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
             </div>
           ) : null}
           <Button type="submit" className="generate-button" busy={busy} disabled={session.loading}>
-            <Sparkles size={18} />
             Build my itinerary
             <ArrowRight size={18} />
           </Button>
           {busy ? (
             <p className="generation-note" role="status">
-              Finding places and making room for the things you enjoy…
+              Finding places and building your itinerary…
             </p>
           ) : null}
         </form>
@@ -321,29 +319,29 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
             <div className="sample-compass">
               <Compass size={40} strokeWidth={1.2} />
             </div>
-            <span className="map-place place-one">A slower morning</span>
-            <span className="map-place place-two">Something new</span>
-            <span className="map-place place-three">A little room to wander</span>
+            <span className="map-place place-one">Coffee stop</span>
+            <span className="map-place place-two">Museum visit</span>
+            <span className="map-place place-three">Time outdoors</span>
           </div>
           <div className="sample-copy">
             <h2>
-              Less planning.
+              Your trip,
               <br />
-              More being there.
+              one day at a time
             </h2>
             <p>Start with a day-by-day plan. Make it yours, one stop at a time.</p>
             <div className="sample-features">
               <span>
                 <CalendarDays size={17} />
-                Every day, in order
+                Day-by-day schedules
               </span>
               <span>
                 <Users size={17} />
-                Better together
+                Shared trip editing
               </span>
               <span>
                 <Wallet size={17} />
-                Your budget in view
+                Group budget estimates
               </span>
             </div>
             {session.mode === "demo" ? (

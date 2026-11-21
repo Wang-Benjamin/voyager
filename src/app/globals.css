@@ -10,8 +10,10 @@
   --danger: #b33535;
   --warning: #8b5c13;
   --scrollbar: #92aab5;
+  --control-height: 48px;
   --radius: 12px;
   --radius-control: 8px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --font-body: "DM Sans Variable", system-ui, sans-serif;
   --font-display: "Manrope Variable", system-ui, sans-serif;
 }
@@ -52,6 +54,7 @@ body {
   font-family: var(--font-body);
   font-size: 15px;
   line-height: 1.55;
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
 button,
@@ -93,10 +96,10 @@ input,
 textarea,
 [role="combobox"] {
   transition:
-    color 150ms ease,
-    border-color 150ms ease,
-    background-color 150ms ease,
-    box-shadow 150ms ease;
+    color 160ms var(--ease),
+    border-color 160ms var(--ease),
+    background-color 160ms var(--ease),
+    box-shadow 160ms var(--ease);
 }
 :focus-visible {
   outline: 3px solid var(--primary);
@@ -115,20 +118,25 @@ h3,
 h4 {
   font-family: var(--font-display);
   line-height: 1.25;
+  font-weight: 600;
 }
 h1 {
   margin-bottom: 12px;
-  font-size: clamp(28px, 3.3vw, 42px);
-  letter-spacing: -1.5px;
-  font-weight: 750;
+  font-size: clamp(28px, 3.3vw, 40px);
+  letter-spacing: 0;
+  font-weight: 500;
+}
+strong,
+b {
+  font-weight: 600;
 }
 h2 {
-  font-size: 23px;
-  letter-spacing: -0.6px;
+  font-size: 24px;
+  letter-spacing: 0;
 }
 h3 {
   font-size: 17px;
-  letter-spacing: -0.2px;
+  letter-spacing: 0;
 }
 p {
   margin-bottom: 15px;
@@ -136,6 +144,24 @@ p {
 svg {
   flex-shrink: 0;
   vertical-align: middle;
+}
+.lucide {
+  stroke-width: 1.5;
+}
+.nav-link .lucide,
+.button .lucide,
+.icon-button .lucide,
+.dropdown-item .lucide,
+.input-with-icon > .lucide,
+.map-heading .lucide {
+  width: 18px;
+  height: 18px;
+}
+.activity-metadata .lucide,
+.category-label .lucide,
+.timeline-bottom .lucide {
+  width: 16px;
+  height: 16px;
 }
 .sr-only {
   position: absolute;
@@ -152,7 +178,7 @@ svg {
   position: fixed;
   left: 16px;
   top: -80px;
-  padding: 10px 18px;
+  padding: 10px 16px;
   background: var(--surface);
   z-index: 200;
 }
@@ -169,7 +195,7 @@ svg {
 .inline-icon {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 .full-width {
   width: 100%;
@@ -201,7 +227,7 @@ svg {
 }
 .location-actions {
   display: flex;
-  gap: 15px;
+  gap: 16px;
   align-items: center;
   flex-wrap: wrap;
 }
@@ -229,12 +255,12 @@ svg {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: var(--ink);
   font-family: var(--font-display);
   font-size: 27px;
-  font-weight: 800;
-  letter-spacing: -1px;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 .brand svg {
   color: var(--primary);
@@ -253,10 +279,10 @@ svg {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 13px;
+  padding: 10px 12px;
   color: var(--muted);
   border-radius: var(--radius-control);
-  font-weight: 550;
+  font-weight: 500;
 }
 .nav-link:hover,
 .nav-link.active {
@@ -285,7 +311,7 @@ svg {
   color: white;
   border-radius: 50%;
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   font-size: 18px;
   flex-shrink: 0;
 }
@@ -349,14 +375,14 @@ svg {
 }
 .button {
   min-height: 44px;
-  padding: 10px 18px;
+  padding: 10px 16px;
   border: 1px solid transparent;
   border-radius: var(--radius-control);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  font-weight: 650;
+  gap: 8px;
+  font-weight: 600;
   font-size: 14px;
   line-height: 1.4;
   text-align: center;
@@ -366,7 +392,7 @@ svg {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
+  gap: 8px;
 }
 .button-primary {
   background: var(--primary);
@@ -408,7 +434,7 @@ svg {
 }
 .small-button {
   min-height: 36px;
-  padding: 6px 9px;
+  padding: 8px;
   font-size: 13px;
 }
 .icon-button {
@@ -434,7 +460,7 @@ svg {
   background: none;
   border: 0;
   color: var(--primary);
-  font-weight: 650;
+  font-weight: 600;
   padding: 0;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -462,7 +488,7 @@ svg {
 fieldset legend {
   color: var(--ink);
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 600;
 }
 .standalone-label {
   display: block;
@@ -470,8 +496,8 @@ fieldset legend {
 }
 .input {
   width: 100%;
-  min-height: 46px;
-  padding: 11px 13px;
+  min-height: var(--control-height);
+  padding: 12px;
   background: var(--surface);
   border: 1px solid #cbd9df;
   border-radius: var(--radius-control);
@@ -523,7 +549,7 @@ fieldset legend {
   position: absolute;
   left: 14px;
   top: 14px;
-  color: var(--primary);
+  color: var(--muted);
 }
 .input-with-icon .input {
   padding-left: 43px;
@@ -543,13 +569,13 @@ fieldset legend {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   min-width: 0;
-  min-height: 46px;
+  min-height: var(--control-height);
   background: var(--surface);
   color: var(--ink);
-  padding: 10px 13px;
+  padding: 10px 12px;
   border: 1px solid #cbd9df;
   border-radius: var(--radius-control);
   text-align: left;
@@ -569,19 +595,19 @@ fieldset legend {
   background: var(--surface);
   border: 1px solid #cbd9df;
   border-radius: var(--radius-control);
-  box-shadow: 0 8px 30px #17304218;
+  box-shadow: 0 8px 24px #0000000f;
   width: var(--radix-select-trigger-width);
   max-height: min(320px, var(--radix-select-content-available-height));
   overflow: hidden;
 }
 .select-content [data-radix-select-viewport] {
-  padding: 5px;
+  padding: 4px;
 }
 .select-item {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 10px 9px;
+  padding: 8px 12px;
   gap: 8px;
   border-radius: 5px;
   font-size: 14px;
@@ -592,7 +618,7 @@ fieldset legend {
   color: var(--primary);
 }
 .select-item[data-state="checked"] {
-  font-weight: 650;
+  font-weight: 600;
 }
 .error-notice {
   display: flex;
@@ -634,13 +660,13 @@ fieldset legend {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 8px 30px #1730421a;
+  box-shadow: 0 8px 24px #0000000f;
   z-index: 110;
 }
 .dropdown-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 10px 12px;
   font-size: 14px;
   border-radius: 5px;
@@ -658,11 +684,11 @@ fieldset legend {
 .dropdown-separator {
   height: 1px;
   background: var(--border);
-  margin: 5px;
+  margin: 4px;
 }
 .dropdown-heading {
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
   padding: 8px 12px;
   color: var(--muted);
 }
@@ -673,13 +699,13 @@ fieldset legend {
 .planner-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.9fr);
-  gap: 70px;
+  gap: 64px;
   align-items: start;
 }
 .planner-form {
   display: flex;
   flex-direction: column;
-  gap: 23px;
+  gap: 24px;
   padding: 28px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -698,8 +724,8 @@ fieldset {
 .budget-basis {
   display: flex;
   flex-wrap: wrap;
-  gap: 15px 24px;
-  margin-top: -7px;
+  gap: 16px 24px;
+  margin-top: -8px;
 }
 .budget-basis label,
 .revision-day-options label {
@@ -719,7 +745,7 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 .budget-hint {
-  margin-top: -15px;
+  margin-top: -16px;
 }
 .interest-section legend {
   margin-bottom: 12px;
@@ -727,13 +753,13 @@ input[type="checkbox"] {
 .interest-options {
   display: flex;
   flex-wrap: wrap;
-  gap: 9px;
+  gap: 8px;
 }
 .interest-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--muted);
@@ -754,14 +780,14 @@ input[type="checkbox"] {
 .preferences-toggle {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   text-align: left;
   border: 0;
   background: none;
   padding: 12px 0;
   border-top: 1px solid var(--border);
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 600;
 }
 .preferences-toggle span {
   color: var(--muted);
@@ -781,7 +807,7 @@ input[type="checkbox"] {
   margin-top: -12px;
 }
 .generate-button {
-  min-height: 50px;
+  min-height: 48px;
   width: 100%;
 }
 .generate-button > span {
@@ -870,7 +896,7 @@ input[type="checkbox"] {
 }
 .map-place {
   position: absolute;
-  font-size: 11px;
+  font-size: 12px;
   background: #fffffff0;
   padding: 4px 8px;
   border-radius: 4px;
@@ -893,10 +919,11 @@ input[type="checkbox"] {
   padding: 28px 10px;
 }
 .sample-copy h2 {
-  font-size: 34px;
+  font-size: 32px;
   line-height: 1.2;
-  letter-spacing: -1.2px;
-  margin-bottom: 15px;
+  letter-spacing: 0;
+  margin-bottom: 16px;
+  font-weight: 500;
 }
 .sample-copy > p {
   color: var(--muted);
@@ -905,7 +932,7 @@ input[type="checkbox"] {
 .sample-features {
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 12px;
   margin: 25px 0;
   color: var(--muted);
   font-size: 14px;
@@ -913,13 +940,13 @@ input[type="checkbox"] {
 .sample-features span {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .sample-features svg {
-  color: var(--primary);
+  color: var(--muted);
 }
 .trip-page {
-  padding-top: 37px;
+  padding-top: 40px;
 }
 .trip-heading {
   display: flex;
@@ -931,13 +958,13 @@ input[type="checkbox"] {
 .trip-title-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .trip-title-row h1 {
   min-width: 0;
   overflow-wrap: anywhere;
   margin-bottom: 10px;
-  font-size: clamp(28px, 3vw, 38px);
+  font-size: clamp(28px, 3vw, 36px);
 }
 .rename-button {
   opacity: 0.7;
@@ -947,14 +974,14 @@ input[type="checkbox"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 9px 22px;
+  gap: 8px 24px;
   font-size: 14px;
   color: var(--muted);
 }
 .trip-meta > span {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 .trip-meta .save-status {
   font-size: 12px;
@@ -969,14 +996,14 @@ input[type="checkbox"] {
 }
 .trip-navigation {
   display: flex;
-  gap: 25px;
+  gap: 24px;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 24px;
 }
 .day-tabs {
   display: flex;
-  gap: 9px;
+  gap: 8px;
   max-width: 65%;
   overflow-x: auto;
   padding: 4px;
@@ -989,17 +1016,17 @@ input[type="checkbox"] {
   justify-content: center;
   gap: 3px;
   min-width: 124px;
-  min-height: 66px;
+  min-height: 68px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface);
   color: var(--muted);
-  padding: 10px 18px;
+  padding: 10px 16px;
 }
 .day-tab strong {
   color: var(--ink);
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
 }
 .day-tab span {
   font-size: 12px;
@@ -1009,39 +1036,39 @@ input[type="checkbox"] {
   border-color: var(--primary);
 }
 .day-tab.selected {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--surface);
+  background: var(--selected);
+  border-color: #94bfc4;
+  color: var(--primary-hover);
 }
 .day-tab.selected strong {
-  color: white;
+  color: var(--primary-hover);
 }
 .budget-overview {
   display: flex;
   align-items: center;
-  gap: 23px;
+  gap: 24px;
   flex-shrink: 0;
 }
 .budget-overview > div {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .budget-overview > div + div {
   border-left: 1px solid var(--border);
-  padding-left: 23px;
+  padding-left: 24px;
 }
 .budget-overview span {
   display: flex;
   flex-direction: column;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .budget-overview strong {
   font-family: var(--font-display);
   font-size: 21px;
-  font-weight: 750;
-  color: var(--primary);
+  font-weight: 500;
+  color: var(--ink);
   line-height: 1.5;
   white-space: nowrap;
 }
@@ -1049,7 +1076,7 @@ input[type="checkbox"] {
   font-size: 13px;
   color: var(--muted);
   font-family: var(--font-body);
-  font-weight: 450;
+  font-weight: 400;
 }
 .workspace-grid {
   display: grid;
@@ -1065,11 +1092,11 @@ input[type="checkbox"] {
   overflow: hidden;
 }
 .panel-heading {
-  padding: 24px 24px 18px;
+  padding: 24px 24px 16px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 15px;
+  gap: 16px;
 }
 .panel-heading h2 {
   margin: 0;
@@ -1083,23 +1110,23 @@ input[type="checkbox"] {
 .timeline-list {
   list-style: none;
   margin: 0;
-  padding: 0 22px;
+  padding: 0 24px;
 }
 .timeline-item {
   display: grid;
-  grid-template-columns: 47px 28px minmax(0, 1fr);
+  grid-template-columns: 48px 28px minmax(0, 1fr);
   gap: 14px;
   position: relative;
   background: var(--surface);
   min-height: 136px;
-  padding: 21px 0 18px;
+  padding: 16px 0 8px;
 }
 .timeline-item:not(:last-child)::after {
   content: "";
   position: absolute;
   top: 52px;
-  left: 74px;
-  bottom: -22px;
+  left: 78px;
+  bottom: -16px;
   width: 1px;
   background: #b1d5d9;
 }
@@ -1112,7 +1139,7 @@ input[type="checkbox"] {
 }
 .activity-time {
   font-variant-numeric: tabular-nums;
-  font-weight: 650;
+  font-weight: 600;
   font-size: 13px;
   padding-top: 3px;
 }
@@ -1130,12 +1157,12 @@ input[type="checkbox"] {
   border: 3px solid var(--surface);
   border-radius: 50%;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   box-shadow: 0 0 0 1px #d6e8e9;
 }
 .activity-content {
   border-bottom: 1px solid var(--border);
-  padding: 0 0 21px;
+  padding: 0 0 16px;
   min-width: 0;
 }
 .timeline-item:last-child .activity-content {
@@ -1146,26 +1173,26 @@ input[type="checkbox"] {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 5px;
-  height: 23px;
-  margin: -3px 0 7px;
+  gap: 4px;
+  height: 28px;
+  margin: -4px 0 8px;
 }
 .category-label {
   color: var(--muted);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.8px;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: 0;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 .activity-controls {
   display: flex;
   gap: 0;
 }
 .activity-controls .icon-button {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
 }
 .drag-handle {
   cursor: grab;
@@ -1181,11 +1208,11 @@ input[type="checkbox"] {
   padding: 0;
   font-family: var(--font-display);
   color: var(--ink);
-  font-size: 17px;
+  font-size: 18px;
   line-height: 1.4;
-  font-weight: 750;
+  font-weight: 600;
   text-align: left;
-  letter-spacing: -0.35px;
+  letter-spacing: 0;
 }
 .activity-name:hover {
   color: var(--primary);
@@ -1193,7 +1220,7 @@ input[type="checkbox"] {
 .activity-description {
   overflow-wrap: anywhere;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
   margin: 7px 0 12px;
   max-width: 440px;
@@ -1202,14 +1229,14 @@ input[type="checkbox"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 7px 16px;
-  font-size: 11px;
+  gap: 8px 16px;
+  font-size: 12px;
   color: var(--muted);
 }
 .activity-metadata > span {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 .activity-metadata .location-unverified {
   color: var(--warning);
@@ -1217,13 +1244,13 @@ input[type="checkbox"] {
 .timeline-bottom {
   border-top: 1px solid var(--border);
   background: #fbfcfd;
-  padding: 13px 24px;
+  padding: 12px 24px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 .timeline-bottom > span {
   display: flex;
@@ -1255,7 +1282,7 @@ input[type="checkbox"] {
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--primary);
 }
 .map-heading .select-trigger {
@@ -1274,7 +1301,7 @@ input[type="checkbox"] {
 .preview-map-layer {
   position: absolute;
   inset: 0;
-  transition: transform 180ms ease;
+  transition: transform 160ms var(--ease);
 }
 .preview-map-art {
   width: 100%;
@@ -1288,7 +1315,7 @@ input[type="checkbox"] {
   left: 37px;
   color: var(--muted);
   font-size: 12px;
-  font-style: italic;
+  font-style: normal;
 }
 .preview-marker {
   width: 110px;
@@ -1313,7 +1340,7 @@ input[type="checkbox"] {
   background: var(--primary);
   border: 3px solid white;
   border-radius: 50%;
-  font-weight: 750;
+  font-weight: 600;
   font-size: 12px;
   box-shadow: 0 2px 7px #17304230;
 }
@@ -1321,12 +1348,11 @@ input[type="checkbox"] {
 .preview-marker.active > span:first-child,
 .google-number-marker.active {
   background: var(--ink);
-  transform: scale(1.1);
 }
 .marker-label {
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.3;
-  font-weight: 650;
+  font-weight: 600;
   max-width: 110px;
   text-align: center;
   margin-top: 4px;
@@ -1369,12 +1395,12 @@ input[type="checkbox"] {
   background: #ffffffdb;
   padding: 3px 7px;
   border-radius: 3px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 .route-summary {
   display: flex;
-  gap: 22px;
+  gap: 24px;
   min-height: 52px;
   align-items: center;
   padding: 15px 19px;
@@ -1385,7 +1411,7 @@ input[type="checkbox"] {
 .route-summary > span {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 .route-summary .route-error {
   display: block;
@@ -1398,7 +1424,7 @@ input[type="checkbox"] {
   margin: 0;
   padding: 0 19px 12px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 .map-loading,
 .map-empty {
@@ -1406,7 +1432,7 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 25px;
+  padding: 24px;
   gap: 12px;
   color: var(--muted);
 }
@@ -1427,7 +1453,7 @@ input[type="checkbox"] {
 .trip-warnings summary {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   padding: 13px 0;
   list-style: none;
 }
@@ -1444,11 +1470,11 @@ input[type="checkbox"] {
 .revision-bar {
   display: flex;
   align-items: center;
-  gap: 27px;
-  padding: 23px 25px;
+  gap: 24px;
+  padding: 24px;
   margin-top: 24px;
-  background: var(--selected);
-  border: 1px solid #d3e9ec;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
 }
 .revision-intro {
@@ -1457,13 +1483,10 @@ input[type="checkbox"] {
   align-items: center;
   flex-shrink: 0;
 }
-.revision-intro > svg {
-  color: var(--primary);
-}
 .revision-intro h2 {
   font-size: 18px;
-  margin: 0 0 5px;
-  letter-spacing: -0.5px;
+  margin: 0 0 4px;
+  letter-spacing: 0;
 }
 .revision-intro p {
   font-size: 12px;
@@ -1476,7 +1499,7 @@ input[type="checkbox"] {
 }
 .revision-input-row {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
 }
 .revision-input-row .input {
@@ -1484,7 +1507,7 @@ input[type="checkbox"] {
   min-width: 130px;
 }
 .revision-input-row .select-trigger {
-  width: 133px;
+  width: 144px;
   flex-shrink: 0;
   font-size: 12px;
 }
@@ -1492,12 +1515,12 @@ input[type="checkbox"] {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  margin-top: 14px;
+  margin-top: 16px;
 }
 .limitations {
   color: var(--muted);
   font-size: 12px;
-  margin: 22px 0 0;
+  margin: 24px 0 0;
 }
 .limitations summary {
   width: fit-content;
@@ -1511,12 +1534,12 @@ input[type="checkbox"] {
   margin-top: 6px;
 }
 .workspace-error {
-  margin-bottom: 23px;
+  margin-bottom: 24px;
 }
 .recovery-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin-top: 10px;
 }
 .dialog-overlay {
@@ -1524,7 +1547,7 @@ input[type="checkbox"] {
   inset: 0;
   z-index: 80;
   background: #112b3c66;
-  animation: fade-in 150ms ease;
+  animation: fade-in 160ms var(--ease);
 }
 .dialog-content {
   position: fixed;
@@ -1537,11 +1560,11 @@ input[type="checkbox"] {
   max-height: min(90dvh, 960px);
   padding: 28px;
   background: var(--surface);
-  border-radius: 18px;
-  box-shadow: 0 25px 90px #17304240;
+  border-radius: 20px;
+  box-shadow: 0 16px 48px #00000024;
   overflow-y: auto;
   overscroll-behavior: contain;
-  animation: fade-in 150ms ease;
+  animation: fade-in 160ms var(--ease);
 }
 .dialog-wide {
   max-width: 840px;
@@ -1550,8 +1573,8 @@ input[type="checkbox"] {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 15px;
-  margin-bottom: 25px;
+  gap: 16px;
+  margin-bottom: 24px;
 }
 .dialog-header h2 {
   margin: 0 0 9px;
@@ -1574,8 +1597,8 @@ input[type="checkbox"] {
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  margin-top: 26px;
+  gap: 8px;
+  margin-top: 24px;
   flex-wrap: wrap;
 }
 .auth-switch {
@@ -1587,12 +1610,12 @@ input[type="checkbox"] {
 .proposal-cost {
   display: flex;
   justify-content: space-between;
-  gap: 15px;
-  padding: 15px 17px;
+  gap: 16px;
+  padding: 16px;
   border-radius: 8px;
   background: var(--background);
   font-size: 13px;
-  margin-bottom: 25px;
+  margin-bottom: 24px;
 }
 .proposal-cost > span:last-child {
   display: flex;
@@ -1604,9 +1627,9 @@ input[type="checkbox"] {
   color: var(--primary);
 }
 .proposal-days > section + section {
-  margin-top: 25px;
+  margin-top: 24px;
   border-top: 1px solid var(--border);
-  padding-top: 25px;
+  padding-top: 24px;
 }
 .proposal-days h3 {
   font-size: 15px;
@@ -1626,9 +1649,9 @@ input[type="checkbox"] {
   background: #edf7f7;
 }
 .comparison-grid h4 {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 1px;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: 0;
   color: var(--muted);
   margin-bottom: 15px;
 }
@@ -1642,7 +1665,7 @@ input[type="checkbox"] {
   margin-bottom: 0;
 }
 .comparison-grid time {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   padding-top: 2px;
@@ -1668,13 +1691,13 @@ input[type="checkbox"] {
 .detail-facts {
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 12px;
   padding: 15px 0;
 }
 .detail-facts > span {
   display: flex;
   align-items: flex-start;
-  gap: 9px;
+  gap: 8px;
   font-size: 14px;
 }
 .source-links {
@@ -1688,7 +1711,7 @@ input[type="checkbox"] {
 .source-links > a {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -1703,7 +1726,7 @@ input[type="checkbox"] {
 .inline-loading {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: var(--muted);
   font-size: 13px;
   min-height: 44px;
@@ -1740,7 +1763,7 @@ input[type="checkbox"] {
 }
 .review-author {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
   margin-bottom: 12px;
   font-size: 13px;
@@ -1751,7 +1774,7 @@ input[type="checkbox"] {
 }
 .review-author span {
   display: block;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   margin-top: 3px;
 }
@@ -1761,7 +1784,7 @@ input[type="checkbox"] {
   white-space: pre-line;
 }
 .review > a {
-  font-size: 11px;
+  font-size: 12px;
 }
 .reviews-list > .field-hint {
   margin-top: 15px;
@@ -1769,7 +1792,7 @@ input[type="checkbox"] {
 .share-section + .share-section {
   border-top: 1px solid var(--border);
   padding-top: 23px;
-  margin-top: 25px;
+  margin-top: 24px;
 }
 .share-section h3 {
   display: flex;
@@ -1794,7 +1817,7 @@ input[type="checkbox"] {
 .members-list li {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 14px;
 }
 .member-name {
@@ -1806,13 +1829,13 @@ input[type="checkbox"] {
 .member-name small {
   display: block;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .members-list .select-trigger {
   width: 100px;
   min-height: 33px;
   font-size: 12px;
-  padding: 6px 9px;
+  padding: 8px;
 }
 .share-link-section > p {
   color: var(--muted);
@@ -1827,7 +1850,7 @@ input[type="checkbox"] {
 }
 .active-links {
   display: flex;
-  gap: 15px;
+  gap: 16px;
   justify-content: space-between;
   margin-top: 16px;
   color: var(--muted);
@@ -1852,7 +1875,7 @@ input[type="checkbox"] {
   border-radius: 10px;
   box-shadow: 0 7px 25px #17304226;
   font-size: 13px;
-  animation: fade-in 150ms ease;
+  animation: fade-in 160ms var(--ease);
 }
 .notification .icon-button {
   color: white;
@@ -1882,7 +1905,7 @@ input[type="checkbox"] {
   color: var(--primary);
   width: 64px;
   height: 64px;
-  border-radius: 18px;
+  border-radius: 20px;
   margin-bottom: 24px;
 }
 .empty-state h2 {
@@ -1935,7 +1958,7 @@ input[type="checkbox"] {
 .saved-trip {
   display: flex;
   align-items: center;
-  gap: 25px;
+  gap: 24px;
   padding: 20px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1945,17 +1968,17 @@ input[type="checkbox"] {
   height: 104px;
   width: 145px;
   flex-shrink: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
   color: #3a727a;
   background: #deeeee;
   font-family: var(--font-display);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   overflow: hidden;
 }
 .destination-tile > span {
@@ -1977,7 +2000,7 @@ input[type="checkbox"] {
 }
 .saved-trip-info h2 {
   font-size: 21px;
-  margin: 5px 0 13px;
+  margin: 4px 0 12px;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
@@ -1985,9 +2008,9 @@ input[type="checkbox"] {
   color: var(--primary);
 }
 .saved-trip-role {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 1px;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: 0;
   color: var(--muted);
 }
 .saved-trip-meta {
@@ -2000,15 +2023,15 @@ input[type="checkbox"] {
 .saved-trip-meta > span {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 .saved-trip-actions {
   display: flex;
-  gap: 5px;
+  gap: 4px;
   align-items: center;
 }
 .list-limit {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   margin-top: 20px;
 }
@@ -2018,7 +2041,7 @@ input[type="checkbox"] {
 .account-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 25px;
+  gap: 24px;
 }
 .account-panel {
   background: var(--surface);
@@ -2032,7 +2055,7 @@ input[type="checkbox"] {
 }
 .account-panel > p {
   font-size: 13px;
-  margin-bottom: 25px;
+  margin-bottom: 24px;
 }
 .account-panel > .error-notice {
   margin-bottom: 20px;
@@ -2063,7 +2086,7 @@ input[type="checkbox"] {
 }
 .account-trips .page-heading h1 {
   font-size: 27px;
-  letter-spacing: -0.7px;
+  letter-spacing: 0;
 }
 .account-trips .page-heading p {
   font-size: 14px;
@@ -2090,10 +2113,10 @@ input[type="checkbox"] {
     padding: 0 32px;
   }
   .planner-grid {
-    gap: 35px;
+    gap: 32px;
   }
   .planner-form {
-    padding: 23px;
+    padding: 24px;
   }
   .revision-bar {
     gap: 20px;
@@ -2113,20 +2136,20 @@ input[type="checkbox"] {
     gap: 16px;
   }
   .workspace-grid {
-    gap: 18px;
+    gap: 16px;
   }
   .timeline-list {
     padding: 0 16px;
   }
   .timeline-item {
-    gap: 9px;
+    gap: 8px;
     grid-template-columns: 40px 28px minmax(0, 1fr);
   }
   .timeline-item:not(:last-child)::after {
     left: 62px;
   }
   .panel-heading {
-    padding: 20px 16px 15px;
+    padding: 20px 16px 16px;
   }
   .panel-heading h2 {
     font-size: 19px;
@@ -2154,12 +2177,12 @@ input[type="checkbox"] {
     min-height: 390px;
   }
   .timeline-item {
-    grid-template-columns: 50px 28px minmax(0, 1fr);
+    grid-template-columns: 48px 28px minmax(0, 1fr);
     gap: 16px;
     min-height: 130px;
   }
   .timeline-item:not(:last-child)::after {
-    left: 79px;
+    left: 78px;
   }
   .activity-description {
     max-width: none;
@@ -2178,7 +2201,7 @@ input[type="checkbox"] {
   }
   .planner-grid {
     grid-template-columns: minmax(0, 1.2fr) minmax(220px, 0.8fr);
-    gap: 25px;
+    gap: 24px;
   }
   .planner-form .form-grid {
     gap: 14px;
@@ -2207,7 +2230,7 @@ input[type="checkbox"] {
 @media (max-width: 760px) {
   .header-inner {
     gap: 20px;
-    padding: 0 22px;
+    padding: 0 24px;
   }
   .brand {
     font-size: 24px;
@@ -2225,7 +2248,7 @@ input[type="checkbox"] {
   }
   .planner-grid {
     grid-template-columns: 1fr;
-    gap: 30px;
+    gap: 32px;
   }
   .planner-aside {
     display: none;
@@ -2234,17 +2257,17 @@ input[type="checkbox"] {
     max-width: 650px;
   }
   .planner-form {
-    padding: 25px;
+    padding: 24px;
   }
   .trip-heading {
     align-items: flex-start;
   }
   .trip-title-row h1 {
-    font-size: 29px;
-    letter-spacing: -0.9px;
+    font-size: 28px;
+    letter-spacing: 0;
   }
   .trip-actions .button {
-    padding: 10px 13px;
+    padding: 10px 12px;
   }
   .trip-meta {
     font-size: 12px;
@@ -2274,7 +2297,7 @@ input[type="checkbox"] {
     width: 100%;
   }
   .saved-trip {
-    gap: 18px;
+    gap: 16px;
   }
   .destination-tile {
     width: 90px;
@@ -2288,7 +2311,7 @@ input[type="checkbox"] {
   }
   .app-footer {
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
   }
 }
 @media (max-width: 520px) {
@@ -2304,11 +2327,11 @@ input[type="checkbox"] {
   }
   .header-inner {
     padding: 0 16px;
-    gap: 10px;
+    gap: 8px;
   }
   .brand {
     font-size: 21px;
-    gap: 7px;
+    gap: 8px;
   }
   .brand svg {
     width: 27px;
@@ -2345,24 +2368,24 @@ input[type="checkbox"] {
     padding: 28px 16px;
   }
   .page-heading {
-    margin-bottom: 25px;
+    margin-bottom: 24px;
   }
   .page-heading p {
     font-size: 14px;
   }
   h1 {
-    font-size: 29px;
-    letter-spacing: -1px;
+    font-size: 28px;
+    letter-spacing: 0;
   }
   .planner-form {
-    padding: 20px 17px;
-    gap: 22px;
+    padding: 20px 16px;
+    gap: 24px;
   }
   .planner-form .form-grid {
     gap: 12px;
   }
   .planner-form .budget-fields {
-    gap: 10px;
+    gap: 8px;
     grid-template-columns: 0.7fr 1fr 0.8fr;
   }
   .budget-fields .input,
@@ -2371,7 +2394,7 @@ input[type="checkbox"] {
     padding-right: 10px;
   }
   .form-grid {
-    gap: 15px;
+    gap: 16px;
   }
   .interest-chip {
     font-size: 12px;
@@ -2387,7 +2410,7 @@ input[type="checkbox"] {
   .trip-heading {
     flex-wrap: wrap;
     gap: 20px;
-    margin-bottom: 25px;
+    margin-bottom: 24px;
   }
   .trip-actions {
     width: 100%;
@@ -2396,10 +2419,10 @@ input[type="checkbox"] {
     flex: 1;
   }
   .trip-title-row h1 {
-    font-size: 29px;
+    font-size: 28px;
   }
   .trip-meta {
-    row-gap: 10px;
+    row-gap: 8px;
   }
   .trip-meta .save-status {
     border-left: 0;
@@ -2407,73 +2430,73 @@ input[type="checkbox"] {
   }
   .day-tab {
     min-width: 109px;
-    padding: 9px 14px;
+    padding: 12px 16px;
   }
   .budget-overview {
     width: 100%;
     justify-content: flex-start;
-    gap: 22px;
+    gap: 24px;
   }
   .budget-overview > div + div {
-    padding-left: 22px;
+    padding-left: 24px;
   }
   .budget-overview strong {
     font-size: 20px;
   }
   .timeline-list {
-    padding: 0 15px;
+    padding: 0 16px;
   }
   .timeline-item {
-    grid-template-columns: 36px 24px minmax(0, 1fr);
-    gap: 9px;
+    grid-template-columns: 40px 24px minmax(0, 1fr);
+    gap: 8px;
     padding-top: 20px;
   }
   .timeline-item:not(:last-child)::after {
-    left: 56px;
+    left: 60px;
     top: 46px;
   }
   .timeline-stop {
     width: 24px;
     height: 24px;
-    font-size: 10px;
+    font-size: 12px;
     border-width: 2px;
   }
   .activity-time {
-    font-size: 10px;
+    font-size: 12px;
     padding-top: 4px;
   }
   .activity-name {
-    font-size: 15px;
+    font-size: 16px;
   }
   .activity-description {
-    font-size: 12px;
+    font-size: 13px;
     line-height: 1.6;
   }
   .activity-metadata {
-    font-size: 10px;
+    font-size: 12px;
     gap: 7px 12px;
   }
   .category-label {
-    font-size: 9px;
-    letter-spacing: 0.5px;
+    font-size: 12px;
+    letter-spacing: 0;
   }
   .activity-controls .icon-button {
-    width: 26px;
+    width: 32px;
   }
   .panel-heading {
-    padding: 19px 15px;
+    padding: 20px 16px;
     gap: 8px;
   }
   .panel-heading h2 {
     font-size: 17px;
   }
   .panel-heading .button {
-    font-size: 11px;
+    font-size: 12px;
     padding: 6px;
   }
   .timeline-bottom {
-    font-size: 9px;
-    padding: 12px 15px;
+    font-size: 12px;
+    padding: 12px 16px;
   }
   .timeline-bottom > span:last-child {
     max-width: 185px;
@@ -2489,7 +2512,7 @@ input[type="checkbox"] {
   }
   .revision-bar {
     padding: 20px 16px;
-    gap: 17px;
+    gap: 16px;
   }
   .revision-intro h2 {
     font-size: 17px;
@@ -2502,14 +2525,14 @@ input[type="checkbox"] {
     min-width: 110px;
   }
   .revision-input-row .select-trigger {
-    width: 115px;
+    width: 112px;
     padding: 10px;
   }
   .revision-input-row > .input {
     flex-basis: calc(100% - 125px);
   }
   .dialog-content {
-    padding: 23px 20px;
+    padding: 24px 20px;
     width: calc(100vw - 24px);
     max-height: 92dvh;
     border-radius: 14px;
@@ -2521,10 +2544,10 @@ input[type="checkbox"] {
     font-size: 13px;
   }
   .comparison-grid {
-    gap: 10px;
+    gap: 8px;
   }
   .comparison-grid > div {
-    padding: 12px 10px;
+    padding: 12px;
   }
   .comparison-grid p {
     flex-direction: column;
@@ -2532,8 +2555,8 @@ input[type="checkbox"] {
     font-size: 12px;
   }
   .comparison-grid h4 {
-    font-size: 10px;
-    letter-spacing: 0.7px;
+    font-size: 12px;
+    letter-spacing: 0;
   }
   .dialog-actions > .button {
     flex: 1;
@@ -2541,7 +2564,7 @@ input[type="checkbox"] {
     padding: 10px 12px;
   }
   .proposal-cost {
-    font-size: 11px;
+    font-size: 12px;
     padding: 12px;
   }
   .proposal-cost > span:last-child {
@@ -2556,8 +2579,8 @@ input[type="checkbox"] {
     min-height: 38px;
   }
   .saved-trip {
-    padding: 15px;
-    gap: 13px;
+    padding: 16px;
+    gap: 12px;
     align-items: flex-start;
   }
   .destination-tile {
@@ -2571,7 +2594,7 @@ input[type="checkbox"] {
     font-size: 17px;
   }
   .saved-trip-meta {
-    font-size: 10px;
+    font-size: 12px;
     gap: 8px;
   }
   .saved-trip-meta span:first-child {
@@ -2581,7 +2604,7 @@ input[type="checkbox"] {
     margin: -5px -6px 0 0;
   }
   .account-panel {
-    padding: 22px;
+    padding: 24px;
   }
   .profile-heading .avatar-large {
     width: 60px;
@@ -2589,7 +2612,7 @@ input[type="checkbox"] {
     font-size: 26px;
   }
   .account-panel .profile-heading {
-    gap: 15px;
+    gap: 16px;
   }
   .account-trips .page-heading h1 {
     font-size: 25px;
@@ -2599,7 +2622,7 @@ input[type="checkbox"] {
   }
   .app-footer {
     padding: 20px 16px;
-    font-size: 10px;
+    font-size: 12px;
   }
   .notification {
     font-size: 12px;
