@@ -1,37 +1,12 @@
 import "server-only";
 import { AppError } from "./errors";
+import {
+  readFailureDiagnostic,
+  classifyProviderFailure,
+  type ProviderDiagnostic,
+} from "./provider-diagnostics";
 import { ChatDecoder, ProviderBodyError, readChatBody, type ChatOptions } from "./chat-stream";
 
-const diagnosticReasons = {
-  no_eligible_endpoint: /no endpoints|no providers|no available providers|0 endpoints/i,
-  privacy_policy: /data polic|privacy|zero.data.retention|\bzdr\b|training|guardrail/i,
-  structured_output: /json.schema|response_format|structured.output|schema/i,
-  invalid_parameter: /invalid.argument|invalid.request|unsupported|unrecognized|unknown parameter/i,
-  token_limit: /context.length|max_tokens|max_completion_tokens|token.limit/i,
-  model_unavailable: /model.not.found|model.*(?:unavailable|does not exist|not supported)/i,
-  price_filter: /max_price|price.limit|price.filter/i,
-  billing: /insufficient.credits|payment|credit.balance|billing/i,
-  rate_limit: /rate.limit|too many requests|quota/i,
-  authentication: /api.key|authentication|unauthorized|forbidden/i,
-};
-const diagnosticCodes = new Set([
-  "invalid_request_error",
-  "invalid_request",
-  "invalid_json_schema",
-  "invalid_api_key",
-  "insufficient_quota",
-  "rate_limit_exceeded",
-  "model_not_found",
-  "context_length_exceeded",
-  "provider_error",
-  "provider_unavailable",
-  "no_available_provider",
-  "content_policy_violation",
-  "INVALID_ARGUMENT",
-  "UNAUTHENTICATED",
-  "PERMISSION_DENIED",
-  "RESOURCE_EXHAUSTED",
-]);
 function providerLabel(url: string) {
   try {
     switch (new URL(url).hostname) {
@@ -52,79 +27,11 @@ function record(value: unknown): Record<string, unknown> {
     ? (value as Record<string, unknown>)
     : {};
 }
-async function failureDiagnostic(response: Response) {
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  try {
-    reader = response.body?.getReader();
-  } catch {
-    return { reasons: ["unreadable_error_response"] };
-  }
-  if (!reader) return { reasons: ["empty_error_response"] };
-  let stopReason: string | undefined;
-  const timer = setTimeout(() => {
-    stopReason = "error_body_timeout";
-    void reader.cancel().catch(() => {});
-  }, 1500);
-  try {
-    const decoder = new TextDecoder();
-    let text = "";
-    let bytes = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > 8192) {
-        void reader.cancel().catch(() => {});
-        return { reasons: ["error_body_too_large"] };
-      }
-      text += decoder.decode(value, { stream: true });
-    }
-    if (stopReason) return { reasons: [stopReason] };
-    text += decoder.decode();
-    if (!text.trim()) return { reasons: ["empty_error_response"] };
-    let payload: Record<string, unknown>;
-    try {
-      payload = record(JSON.parse(text));
-    } catch {
-      return { reasons: ["non_json_error_response"] };
-    }
-    const error = Object.keys(record(payload.error)).length ? record(payload.error) : payload;
-    const metadata = record(error.metadata);
-    const signals = [
-      error.message,
-      error.code,
-      error.status,
-      payload.error,
-      metadata.failed_routing_step,
-    ];
-    if (Array.isArray(metadata.ineligibility_reasons))
-      signals.push(
-        ...metadata.ineligibility_reasons.slice(0, 20).map((value) => record(value).reason),
-      );
-    const message = signals.filter((value) => typeof value === "string").join(" ");
-    // Only fixed classifications and allowlisted codes leave the error response.
-    const reasons = Object.entries(diagnosticReasons)
-      .filter(([, pattern]) => pattern.test(message))
-      .map(([reason]) => reason);
-    const code = error.code ?? error.status;
-    const providerCode =
-      typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599
-        ? code
-        : typeof code === "string" && diagnosticCodes.has(code)
-          ? code
-          : undefined;
-    return { reasons: reasons.length ? reasons : ["unclassified_error"], providerCode };
-  } catch {
-    return { reasons: [stopReason ?? "unreadable_error_response"] };
-  } finally {
-    clearTimeout(timer);
-    reader.releaseLock();
-  }
-}
 function logFailure(
   url: string,
   status: number | null,
-  diagnostic: { reasons: string[]; providerCode?: string | number },
+  diagnostic: ProviderDiagnostic,
+  requestId?: string,
 ) {
   console.error(
     JSON.stringify({
@@ -132,6 +39,9 @@ function logFailure(
       provider: providerLabel(url),
       status,
       ...diagnostic,
+      ...(requestId && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(requestId)
+        ? { requestId }
+        : {}),
     }),
   );
 }
@@ -170,13 +80,25 @@ export function parseChatResponse(text: string): unknown {
   decoder.push(text);
   return decoder.result();
 }
-function upstreamError(status: number) {
+function upstreamError(status: number, diagnostic: ProviderDiagnostic) {
   if (status === 429)
     return new AppError(
       429,
       "PROVIDER_LIMIT",
       "The travel service is busy or its free allowance is used up. Keep editing your trip and try again later.",
       true,
+    );
+  if (status === 404 && diagnostic.reasons.includes("privacy_policy"))
+    return new AppError(
+      503,
+      "PROVIDER_POLICY",
+      "The travel service isn't available with this app's privacy settings. The app owner needs to check its configuration.",
+    );
+  if (status === 400 && diagnostic.reasons.includes("reasoning_required"))
+    return new AppError(
+      503,
+      "PROVIDER_SETUP",
+      "The travel service settings aren't compatible with the selected model. The app owner needs to check its configuration.",
     );
   if ([401, 402, 403].includes(status))
     return new AppError(
@@ -191,11 +113,27 @@ function upstreamError(status: number) {
     true,
   );
 }
-function transportError(url: string, status: number | null, error: unknown, signal: AbortSignal) {
+export class ProviderRequestError extends AppError {
+  readonly diagnostic: ProviderDiagnostic;
+  readonly contentReceived: boolean;
+  constructor(status: number, diagnostic: ProviderDiagnostic, contentReceived = false) {
+    const mapped = upstreamError(status, diagnostic);
+    super(mapped.status, mapped.code, mapped.message, mapped.retryable);
+    this.diagnostic = diagnostic;
+    this.contentReceived = contentReceived;
+  }
+}
+function transportError(
+  url: string,
+  status: number | null,
+  error: unknown,
+  signal: AbortSignal,
+  requestId?: string,
+) {
   const timedOut =
     signal.reason?.name === "TimeoutError" ||
     (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name));
-  logFailure(url, status, { reasons: [timedOut ? "timeout" : "network_error"] });
+  logFailure(url, status, { reasons: [timedOut ? "timeout" : "network_error"] }, requestId);
   return timedOut
     ? new AppError(
         504,
@@ -253,11 +191,18 @@ export async function providerJson<T>(
       });
     } catch (error) {
       if (options.signal?.aborted) throw error;
-      throw transportError(url, null, error, signal);
+      throw transportError(url, null, error, signal, chat.requestId);
     }
     if (!response.ok) {
-      logFailure(url, response.status, await failureDiagnostic(response));
-      throw upstreamError(response.status);
+      let diagnostic: ProviderDiagnostic;
+      try {
+        diagnostic = await readFailureDiagnostic(response, signal);
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        throw transportError(url, response.status, error, signal, chat.requestId);
+      }
+      logFailure(url, response.status, diagnostic, chat.requestId);
+      throw new ProviderRequestError(response.status, diagnostic);
     }
     let data: unknown;
     try {
@@ -271,14 +216,14 @@ export async function providerJson<T>(
         signal.aborted ||
         (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
       )
-        throw transportError(url, response.status, error, signal);
+        throw transportError(url, response.status, error, signal, chat.requestId);
       const reason =
         error instanceof ProviderBodyError
           ? error.reason
           : error instanceof SyntaxError
             ? "invalid_json_response"
             : "interrupted_response";
-      logFailure(url, response.status, { reasons: [reason] });
+      logFailure(url, response.status, { reasons: [reason] }, chat.requestId);
       throw new AppError(
         502,
         "PROVIDER_RESPONSE",
@@ -290,8 +235,13 @@ export async function providerJson<T>(
     }
     if (mode === "chat-stream" && record(data).error) {
       const failure = record(record(data).error);
-      logFailure(url, response.status, await failureDiagnostic(Response.json({ error: failure })));
-      throw upstreamError(typeof failure.code === "number" ? failure.code : 502);
+      const diagnostic = classifyProviderFailure(data, response.status, response.headers);
+      logFailure(url, response.status, diagnostic, chat.requestId);
+      throw new ProviderRequestError(
+        typeof failure.code === "number" ? failure.code : 502,
+        diagnostic,
+        firstContentMs !== undefined,
+      );
     }
     return data as T;
   } finally {

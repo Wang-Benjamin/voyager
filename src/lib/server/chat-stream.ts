@@ -1,11 +1,12 @@
-import "server-only";
-
 export class ProviderBodyError extends Error {
-  constructor(public reason: string) {
+  reason: string;
+  constructor(reason: string) {
     super(reason);
+    this.reason = reason;
   }
 }
 export type ChatMetrics = {
+  generationId?: string;
   model?: string;
   promptTokens?: number;
   completionTokens?: number;
@@ -15,6 +16,7 @@ export type ChatMetrics = {
   timeoutPhase?: "first_content" | "idle_content" | "total";
 };
 export type ChatOptions = {
+  requestId?: string;
   firstContentTimeout?: number;
   idleTimeout?: number;
   onContent?: (content: string) => void;
@@ -32,12 +34,17 @@ export class ChatDecoder {
   private json = false;
   private detected = false;
   private finished = false;
-  private error: unknown;
+  private error: { error: unknown; id?: unknown; provider?: unknown } | undefined;
   terminal = false;
   metrics: ChatMetrics = {};
-  constructor(private onContent: (content: string) => void = () => {}) {}
+  private onContent: (content: string) => void;
+  constructor(onContent: (content: string) => void = () => {}) {
+    this.onContent = onContent;
+  }
   private accept(value: unknown) {
     const chunk = object(value);
+    if (typeof chunk.id === "string" && /^gen-\d{8,16}-[a-zA-Z0-9]{6,80}$/.test(chunk.id))
+      this.metrics.generationId = chunk.id;
     if (typeof chunk.model === "string" && /^[\w./:-]{1,120}$/.test(chunk.model))
       this.metrics.model = chunk.model;
     const usage = object(chunk.usage);
@@ -51,7 +58,7 @@ export class ChatDecoder {
         this.metrics[key] = count;
     }
     if (chunk.error) {
-      this.error = chunk.error;
+      this.error = { error: chunk.error, id: chunk.id, provider: chunk.provider };
       this.terminal = true;
       return;
     }
@@ -101,7 +108,7 @@ export class ChatDecoder {
     } else if (!this.terminal) {
       this.push("\n\n");
     }
-    if (this.error) return { error: this.error };
+    if (this.error) return this.error;
     if (!this.finished || !this.content) throw new ProviderBodyError("incomplete_stream");
     return { model: this.metrics.model, choices: [{ message: { content: this.content } }] };
   }

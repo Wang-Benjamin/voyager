@@ -2,7 +2,6 @@ import "server-only";
 import { z } from "zod";
 import { type PlaceCandidate, type TripInput } from "../domain/schema";
 
-export const defaultPlanningModel = "inclusionai/ling-3.2-flash:free";
 export function prepareModelInput(input: TripInput, places: PlaceCandidate[], dates: string[]) {
   const cap = { relaxed: 4, moderate: 6, intensive: 8 }[input.pace];
   const maximum = Math.min(50, Math.max(12, dates.length * 6));

@@ -15,6 +15,115 @@ afterEach(() => {
 const logs = () => vi.mocked(console.error).mock.calls.map(([message]) => JSON.parse(message));
 
 describe("provider failure diagnostics", () => {
+  it("reports mandatory-reasoning conflicts as nonretryable configuration errors", async () => {
+    fetchMock.mockResolvedValue(
+      Response.json(
+        {
+          error: {
+            code: 400,
+            message: "Reasoning is mandatory for this endpoint and cannot be disabled.",
+          },
+        },
+        { status: 400 },
+      ),
+    );
+    await expect(
+      providerJson("https://openrouter.ai/api/v1/chat/completions", {}, 12000, "chat-stream"),
+    ).rejects.toMatchObject({ code: "PROVIDER_SETUP", status: 503, retryable: false });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(logs()[0]).toMatchObject({ status: 400, reasons: ["reasoning_required"] });
+    expect(JSON.stringify(logs())).not.toContain("Reasoning is mandatory");
+  });
+  it("captures typed upstream throttling and safe headers without logging raw provider details", async () => {
+    const requestId = "47e93890-60f9-4a5b-ac2f-d90730e6c3b8";
+    const generationId = "gen-1795285108-4BqNbhTCDNi4Suwf8iGw";
+    const reset = Date.now() + 60000;
+    fetchMock.mockResolvedValue(
+      Response.json(
+        {
+          id: generationId,
+          error: {
+            code: 429,
+            message: "Provider returned error",
+            metadata: {
+              error_type: "rate_limit_exceeded",
+              provider_code: "rate_limited",
+              provider_name: "Ant Digital",
+              raw: "Daily limit exceeded; confidential preferences and secret-provider-key",
+              original_request: "private trip",
+            },
+          },
+        },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": "60",
+            "X-RateLimit-Limit": "50",
+            "X-RateLimit-Remaining": "0",
+            "X-RateLimit-Reset": String(reset),
+            "X-Private": "secret-header-value",
+          },
+        },
+      ),
+    );
+    await expect(
+      providerJson("https://openrouter.ai/api/v1/chat/completions", {}, 12000, "chat-stream", {
+        requestId,
+      }),
+    ).rejects.toMatchObject({ code: "PROVIDER_LIMIT", status: 429 });
+    expect(logs()[0]).toMatchObject({
+      event: "provider_request_failed",
+      requestId,
+      provider: "openrouter",
+      status: 429,
+      providerCode: 429,
+      errorType: "rate_limit_exceeded",
+      upstreamCode: "rate_limited",
+      upstreamProvider: "Ant Digital",
+      generationId,
+      reasons: expect.arrayContaining(["rate_limit", "daily_limit"]),
+      retryAfterSeconds: 60,
+      rateLimit: { limit: 50, remaining: 0, resetAt: new Date(reset).toISOString() },
+    });
+    expect(JSON.stringify(logs())).not.toMatch(/confidential|secret|private trip|original_request/);
+  });
+  it("preserves metadata, generation IDs and response headers on errors after HTTP 200", async () => {
+    const id = "gen-1795285108-4BqNbhTCDNi4Suwf8iGw";
+    fetchMock.mockResolvedValue(
+      new Response(
+        `data: ${JSON.stringify({ id, provider: "Ant Digital", error: { code: 429, message: "Provider returned error", metadata: { error_type: "rate_limit_exceeded", provider_code: "rate_limited" } } })}\n\n`,
+        { headers: { "Retry-After": "25" } },
+      ),
+    );
+    await expect(
+      providerJson("https://openrouter.ai/api/v1/chat/completions", {}, 12000, "chat-stream"),
+    ).rejects.toMatchObject({ code: "PROVIDER_LIMIT" });
+    expect(logs()[0]).toMatchObject({
+      status: 200,
+      generationId: id,
+      upstreamProvider: "Ant Digital",
+      errorType: "rate_limit_exceeded",
+      upstreamCode: "rate_limited",
+      retryAfterSeconds: 25,
+    });
+  });
+  it("keeps safe rate-limit headers when the error body is unreadable", async () => {
+    fetchMock.mockResolvedValue(
+      new Response("<html>private error page</html>", {
+        status: 429,
+        headers: { "Retry-After": "15", "X-RateLimit-Remaining": "0" },
+      }),
+    );
+    await expect(
+      providerJson("https://openrouter.ai/api/v1/chat/completions"),
+    ).rejects.toMatchObject({ code: "PROVIDER_LIMIT" });
+    expect(logs()[0]).toMatchObject({
+      reasons: ["rate_limit", "non_json_error_response"],
+      retryAfterSeconds: 15,
+      rateLimit: { remaining: 0 },
+    });
+    expect(JSON.stringify(logs())).not.toContain("private error page");
+  });
   it("delivers split UTF-8 deltas immediately and finishes at DONE without waiting for EOF", async () => {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const cancel = vi.fn();
@@ -148,13 +257,55 @@ describe("provider failure diagnostics", () => {
     );
     await expect(
       providerJson("https://openrouter.ai/api/v1/chat/completions", {}, 12000, "chat-stream"),
-    ).rejects.toMatchObject({ code: "PROVIDER_LIMIT", status: 429 });
+    ).rejects.toMatchObject({ code: "PROVIDER_LIMIT", status: 429, contentReceived: false });
     expect(logs()[0]).toMatchObject({
       provider: "openrouter",
       status: 200,
       reasons: ["rate_limit"],
     });
     expect(JSON.stringify(logs())).not.toContain("private request");
+  });
+  it("marks errors after streamed content as unsafe to retry and keeps diagnostics off the client", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        'data: {"choices":[{"delta":{"content":"{\\\"days\\\":["}}]}\n\n' +
+          'data: {"error":{"code":429,"message":"Rate limit","metadata":{"provider_name":"Particle AI"}}}\n\n',
+        { headers: { "Retry-After": "2" } },
+      ),
+    );
+    let failure: unknown;
+    try {
+      await providerJson("https://openrouter.ai/api/v1/chat/completions", {}, 12000, "chat-stream");
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({
+      code: "PROVIDER_LIMIT",
+      contentReceived: true,
+      diagnostic: { retryAfterSeconds: 2, upstreamProvider: "Particle AI" },
+    });
+    const body = await errorResponse(failure, "test-request").json();
+    expect(JSON.stringify(body)).not.toMatch(
+      /diagnostic|Particle AI|retryAfterSeconds|contentReceived/,
+    );
+    expect(body.error.code).toBe("PROVIDER_LIMIT");
+  });
+  it("cancels error-body reads when the operation deadline expires", async () => {
+    const cancel = vi.fn();
+    fetchMock.mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 429 }));
+    const controller = new AbortController();
+    const result = expect(
+      providerJson(
+        "https://openrouter.ai/api/v1/chat/completions",
+        { signal: controller.signal },
+        1000,
+        "chat-stream",
+      ),
+    ).rejects.toHaveProperty("name", "TimeoutError");
+    await Promise.resolve();
+    controller.abort(new DOMException("Total deadline", "TimeoutError"));
+    await result;
+    expect(cancel).toHaveBeenCalledOnce();
   });
   it("classifies guardrail metadata without copying metadata into logs", async () => {
     fetchMock.mockResolvedValue(
@@ -176,7 +327,7 @@ describe("provider failure diagnostics", () => {
     );
     await expect(
       providerJson("https://openrouter.ai/api/v1/chat/completions"),
-    ).rejects.toMatchObject({ code: "PROVIDER_FAILED" });
+    ).rejects.toMatchObject({ code: "PROVIDER_POLICY", status: 503, retryable: false });
     expect(logs()).toEqual([
       {
         event: "provider_request_failed",
@@ -211,7 +362,7 @@ describe("provider failure diagnostics", () => {
     } catch (error) {
       failure = error;
     }
-    expect(failure).toMatchObject({ code: "PROVIDER_FAILED", status: 502, retryable: true });
+    expect(failure).toMatchObject({ code: "PROVIDER_POLICY", status: 503, retryable: false });
     expect(logs()).toEqual([
       {
         event: "provider_request_failed",
@@ -223,7 +374,7 @@ describe("provider failure diagnostics", () => {
     ]);
     const response = await errorResponse(failure, "test-request").json();
     expect(response.error.message).toBe(
-      "The travel service couldn't complete this request. Please try again.",
+      "The travel service isn't available with this app's privacy settings. The app owner needs to check its configuration.",
     );
     expect(JSON.stringify(response)).not.toContain("endpoints");
   });
@@ -256,6 +407,7 @@ describe("provider failure diagnostics", () => {
     [401, "PROVIDER_SETUP", 503],
     [402, "PROVIDER_SETUP", 503],
     [403, "PROVIDER_SETUP", 503],
+    [404, "PROVIDER_FAILED", 502],
     [429, "PROVIDER_LIMIT", 429],
     [500, "PROVIDER_FAILED", 502],
   ])("preserves error behavior for upstream HTTP %i", async (status, code, outwardStatus) => {
@@ -268,7 +420,7 @@ describe("provider failure diagnostics", () => {
         event: "provider_request_failed",
         provider: "geoapify",
         status,
-        reasons: ["unclassified_error"],
+        reasons: [status === 429 ? "rate_limit" : "unclassified_error"],
       },
     ]);
   });

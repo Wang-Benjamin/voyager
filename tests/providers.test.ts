@@ -5,6 +5,7 @@ import { generateTrip, reviseTrip } from "@/lib/server/planner";
 import { googleDetails } from "@/lib/server/google";
 import { retrievePlaces } from "@/lib/server/places";
 import { consumeQuota } from "@/lib/server/quotas";
+import { AppError } from "@/lib/server/errors";
 
 vi.mock("@/lib/server/places", () => ({ retrievePlaces: vi.fn() }));
 vi.mock("@/lib/server/quotas", () => ({ consumeQuota: vi.fn() }));
@@ -13,7 +14,10 @@ const fetchMock = vi.fn<typeof fetch>();
 beforeEach(() => {
   vi.stubEnv("APP_MODE", "connected");
   vi.stubEnv("OPENROUTER_API_KEY", "test-only-placeholder-key");
-  vi.stubEnv("OPENROUTER_MODEL", "inclusionai/ling-3.2-flash:free");
+  vi.stubEnv("OPENROUTER_MODEL", "openrouter/free");
+  vi.stubEnv("OPENROUTER_REQUIRE_ZDR", "false");
+  vi.stubEnv("OPENROUTER_FALLBACK_MODELS", "");
+  vi.stubEnv("LLM_MAX_429_RETRIES", "0");
   vi.stubEnv("GOOGLE_MAPS_SERVER_API_KEY", "test-only-placeholder-key");
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.stubGlobal("fetch", fetchMock);
@@ -23,6 +27,7 @@ beforeEach(() => {
   vi.mocked(retrievePlaces).mockResolvedValue({ ...data, center: data.candidates[0].location! });
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -58,6 +63,51 @@ function validOutput() {
   };
 }
 describe("bounded LLM inference", () => {
+  it("generates through a mandatory-reasoning endpoint without exposing reasoning in previews, trips, or logs", async () => {
+    fetchMock.mockImplementation(async (_url, options) => {
+      const body = JSON.parse(options!.body as string);
+      if (body.reasoning?.enabled === false || body.reasoning?.effort === "none")
+        return Response.json(
+          {
+            error: {
+              code: 400,
+              message: "Reasoning is mandatory for this endpoint and cannot be disabled.",
+            },
+          },
+          { status: 400 },
+        );
+      return new Response(
+        'data: {"model":"test/mandatory-reasoning:free","choices":[{"delta":{"reasoning":"private internal reasoning","reasoning_details":[{"text":"private internal reasoning"}]}}]}\n\n' +
+          `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(validOutput()) } }] })}\n\n` +
+          'data: {"choices":[],"usage":{"completion_tokens_details":{"reasoning_tokens":256}}}\n\ndata: [DONE]\n\n',
+      );
+    });
+    const previews: unknown[] = [];
+    const trip = await generateTrip(defaultTripInput(), {
+      onPreview: (days) => previews.push(days),
+    });
+    expect(trip.days).toHaveLength(3);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const body = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
+    expect(body.models).toEqual(["openrouter/free"]);
+    expect(body.reasoning).toEqual({ exclude: true });
+    expect(body.max_tokens).toBeLessThanOrEqual(16000);
+    expect(body.provider).toMatchObject({
+      data_collection: "deny",
+      zdr: false,
+      max_price: { prompt: 0, completion: 0 },
+    });
+    expect(
+      JSON.stringify({ trip, previews, logs: vi.mocked(console.info).mock.calls }),
+    ).not.toContain("private internal reasoning");
+    expect(vi.mocked(console.info).mock.calls.map(([value]) => JSON.parse(value))).toContainEqual(
+      expect.objectContaining({
+        event: "llm_request_completed",
+        outcome: "success",
+        reasoningTokens: 256,
+      }),
+    );
+  });
   it("generates a validated itinerary from an HTTP 200 SSE response with keepalives", async () => {
     const content = JSON.stringify(validOutput());
     fetchMock.mockImplementation(
@@ -87,21 +137,55 @@ describe("bounded LLM inference", () => {
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
-  it("requires free, schema-capable, no-retention routing and source IDs", async () => {
+  it("uses automatic free selection and reports account privacy rejections without weakening data collection", async () => {
+    vi.stubEnv("LLM_MAX_429_RETRIES", "2");
+    fetchMock.mockResolvedValue(
+      Response.json(
+        {
+          error: {
+            code: 404,
+            message: "No endpoints found matching your data policy (Zero data retention).",
+          },
+        },
+        { status: 404 },
+      ),
+    );
+    await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
+      code: "PROVIDER_POLICY",
+      status: 503,
+      retryable: false,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(consumeQuota).toHaveBeenCalledTimes(1);
+    const input = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
+    expect(input.models).toEqual(["openrouter/free"]);
+    expect(input.provider).toMatchObject({
+      zdr: false,
+      data_collection: "deny",
+      require_parameters: true,
+      max_price: { prompt: 0, completion: 0 },
+    });
+    const logs = vi.mocked(console.info).mock.calls.map(([value]) => JSON.parse(value));
+    expect(logs.some((log) => log.event === "llm_retry_scheduled")).toBe(false);
+  });
+  it("keeps free pricing, schema support, and data-collection restrictions with custom fallbacks", async () => {
+    vi.stubEnv("OPENROUTER_FALLBACK_MODELS", "test-provider/test-model:free");
     fetchMock.mockResolvedValue(response(validOutput()));
     const result = await generateTrip(defaultTripInput());
     expect(result.days).toHaveLength(3);
     expect(result.days[0].activities[0].costStatus).toBe("unknown");
     const input = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
-    expect(input.model).toBe("inclusionai/ling-3.2-flash:free");
+    expect(input.models).toEqual(["openrouter/free", "test-provider/test-model:free"]);
+    expect(input).not.toHaveProperty("model");
     expect(input.provider).toMatchObject({
       require_parameters: true,
+      allow_fallbacks: true,
       data_collection: "deny",
-      zdr: true,
+      zdr: false,
       max_price: { prompt: 0, completion: 0 },
       sort: "throughput",
     });
-    expect(input.reasoning).toEqual({ enabled: false });
+    expect(input.reasoning).toEqual({ exclude: true });
     expect(input.max_tokens).toBeLessThan(4000);
     const prompt = JSON.parse(input.messages[1].content);
     expect(prompt.candidates[0].id).toBe("p1");
@@ -244,13 +328,173 @@ describe("bounded LLM inference", () => {
       code: "FREE_MODEL_REQUIRED",
     });
     expect(fetchMock).not.toHaveBeenCalled();
-    vi.stubEnv("OPENROUTER_MODEL", "inclusionai/ling-3.2-flash:free");
+    vi.stubEnv("OPENROUTER_MODEL", "openrouter/free");
     fetchMock.mockResolvedValue(new Response("{}", { status: 429 }));
     await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
       code: "PROVIDER_LIMIT",
       status: 429,
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it("allows deployments to require ZDR without changing automatic free selection", async () => {
+    vi.stubEnv("OPENROUTER_REQUIRE_ZDR", "true");
+    fetchMock.mockResolvedValue(response(validOutput()));
+    await generateTrip(defaultTripInput());
+    const input = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
+    expect(input.models).toEqual(["openrouter/free"]);
+    expect(input.provider).toMatchObject({ zdr: true, data_collection: "deny" });
+  });
+  it("rejects an invalid ZDR value before reserving model quota or sending a request", async () => {
+    vi.stubEnv("OPENROUTER_REQUIRE_ZDR", "invalid");
+    await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
+      code: "PROVIDER_SETUP",
+      status: 503,
+      retryable: false,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(consumeQuota).not.toHaveBeenCalled();
+  });
+  it("retries a pre-content 429 with the same fallback list, counts quota, and reports the selected model", async () => {
+    vi.stubEnv("OPENROUTER_FALLBACK_MODELS", "test-provider/test-model:free");
+    vi.useFakeTimers();
+    vi.stubEnv("LLM_MAX_429_RETRIES", "2");
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { code: 429 } },
+          {
+            status: 429,
+            headers: { "Retry-After": new Date(Date.now() + 3000).toUTCString() },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          choices: [{ message: { content: JSON.stringify(validOutput()) } }],
+          model: "test-provider/test-model:free",
+        }),
+      );
+    const previews = vi.fn();
+    const result = generateTrip(defaultTripInput(), { onPreview: previews });
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toHaveProperty("schemaVersion", 1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(consumeQuota).toHaveBeenCalledTimes(2);
+    expect(previews).toHaveBeenCalledWith([]);
+    const requests = fetchMock.mock.calls.map(([, options]) => JSON.parse(options!.body as string));
+    expect(requests[0].models).toEqual(requests[1].models);
+    const logs = vi.mocked(console.info).mock.calls.map(([value]) => JSON.parse(value));
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "llm_retry_scheduled", retry: 1, delayMs: 3000 }),
+    );
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "llm_request_completed",
+        attempt: 2,
+        outcome: "success",
+        model: "test-provider/test-model:free",
+      }),
+    );
+  });
+  it("shares two retries across the original response and its one schema repair", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("LLM_MAX_429_RETRIES", "2");
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const limitResponse = () => Response.json({ error: { code: 429 } }, { status: 429 });
+    fetchMock
+      .mockResolvedValueOnce(limitResponse())
+      .mockResolvedValueOnce(response("not-json"))
+      .mockImplementation(async () => limitResponse());
+    const result = expect(generateTrip(defaultTripInput())).rejects.toHaveProperty(
+      "code",
+      "PROVIDER_LIMIT",
+    );
+    await vi.advanceTimersByTimeAsync(3000);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(consumeQuota).toHaveBeenCalledTimes(4);
+    const requests = fetchMock.mock.calls.map(([, options]) => JSON.parse(options!.body as string));
+    expect(requests[1].messages).toHaveLength(2);
+    expect(requests[2].messages).toHaveLength(3);
+    expect(requests[3].messages).toHaveLength(3);
+  });
+  it("does not reset the total model deadline after retrying", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("LLM_MAX_429_RETRIES", "2");
+    vi.stubEnv("LLM_TOTAL_TIMEOUT_MS", "11000");
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("Total deadline", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    const cancel = vi.fn();
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { code: 429 } },
+          {
+            status: 429,
+            headers: { "Retry-After": "0" },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(new ReadableStream({ cancel })));
+    let complete = false;
+    const result = expect(
+      generateTrip(defaultTripInput()).finally(() => {
+        complete = true;
+      }),
+    ).rejects.toHaveProperty("code", "PROVIDER_TIMEOUT");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(complete).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+  it("cancels pending retries with the generation request", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("LLM_MAX_429_RETRIES", "2");
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    fetchMock.mockImplementation(async () =>
+      Response.json({ error: { code: 429 } }, { status: 429 }),
+    );
+    const controller = new AbortController();
+    const result = expect(
+      generateTrip(defaultTripInput(), { signal: controller.signal }),
+    ).rejects.toHaveProperty("name", "AbortError");
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    await result;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(consumeQuota).toHaveBeenCalledTimes(1);
+  });
+  it("stops at the application quota before sending a retry", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("LLM_MAX_429_RETRIES", "2");
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.mocked(consumeQuota)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(
+        new AppError(429, "DAILY_LIMIT", "The daily allowance has been reached."),
+      );
+    fetchMock.mockImplementation(async () =>
+      Response.json({ error: { code: 429 } }, { status: 429 }),
+    );
+    const result = expect(generateTrip(defaultTripInput())).rejects.toHaveProperty(
+      "code",
+      "DAILY_LIMIT",
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(consumeQuota).toHaveBeenCalledTimes(2);
   });
 });
 describe("Google enrichment", () => {

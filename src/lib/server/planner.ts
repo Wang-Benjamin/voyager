@@ -16,13 +16,16 @@ import { providerJson } from "./http";
 import { consumeQuota } from "./quotas";
 import { AppError } from "./errors";
 import { type PlanningStage, type PlanningPreview } from "../domain/planning";
+import { prepareModelInput, DayPreviewParser, type ModelOutput } from "./model-input";
+import { type ChatMetrics } from "./chat-stream";
 import {
   defaultPlanningModel,
-  prepareModelInput,
-  DayPreviewParser,
-  type ModelOutput,
-} from "./model-input";
-import { type ChatMetrics } from "./chat-stream";
+  routingModels,
+  rateLimitRetries,
+  freeModelProviderPreferences,
+  reasoningPreferences,
+} from "./openrouter-config";
+import { retryRateLimit } from "./rate-limit-retry";
 
 type GenerationOptions = {
   onProgress?: (stage: PlanningStage) => void;
@@ -30,6 +33,7 @@ type GenerationOptions = {
   signal?: AbortSignal;
   requestId?: string;
 };
+class InvalidModelOutput extends Error {}
 type Completion = { choices?: { message?: { content?: string | null } }[]; model?: string };
 function timeoutError() {
   return new AppError(
@@ -51,16 +55,35 @@ async function askModel(
   options: GenerationOptions = {},
 ): Promise<ModelOutput> {
   const model = process.env.OPENROUTER_MODEL?.trim() || defaultPlanningModel;
-  if (model !== "openrouter/free" && !model.endsWith(":free"))
+  let models: string[];
+  try {
+    models = routingModels(model, process.env.OPENROUTER_FALLBACK_MODELS);
+  } catch {
     throw new AppError(
       503,
       "FREE_MODEL_REQUIRED",
-      "The app owner needs to select a free model before planning is available.",
+      "The app owner needs to configure up to three free models before planning is available.",
     );
+  }
+  let provider: ReturnType<typeof freeModelProviderPreferences>;
+  try {
+    provider = freeModelProviderPreferences(process.env);
+  } catch {
+    throw new AppError(
+      503,
+      "PROVIDER_SETUP",
+      "This service isn't ready yet. The app owner needs to check its privacy configuration.",
+    );
+  }
   const prepared = prepareModelInput(input, candidates, dates);
   const requestId = options.requestId ?? crypto.randomUUID();
   const started = performance.now();
-  const signal = deadline(options.signal, limit("LLM_TOTAL_TIMEOUT_MS", 90000));
+  const totalTimeout = limit("LLM_TOTAL_TIMEOUT_MS", 90000);
+  const deadlineAt = started + totalTimeout;
+  const signal = deadline(options.signal, totalTimeout);
+  const retryState = { used: 0 };
+  const maxRetries = rateLimitRetries(process.env.LLM_MAX_429_RETRIES);
+  let requestAttempt = 0;
   const messages = [
     {
       role: "system",
@@ -98,8 +121,7 @@ async function askModel(
   for (let attempt = 0; attempt < 2; attempt++) {
     if (signal.aborted && signal.reason?.name === "TimeoutError") throw timeoutError();
     signal.throwIfAborted();
-    if (attempt && performance.now() - started > limit("LLM_TOTAL_TIMEOUT_MS", 90000) - 10000)
-      break;
+    if (attempt && deadlineAt - performance.now() < 10000) break;
     const previews: PlanningPreview[] = [];
     if (attempt) options.onPreview?.([]);
     const previewParser = new DayPreviewParser((value) => {
@@ -116,105 +138,131 @@ async function askModel(
       options.onPreview?.([...previews]);
     });
     options.onProgress?.("planning_days");
-    await consumeQuota("llm", limit("LLM_DAILY_LIMIT", 40));
-    let metrics: ChatMetrics = {};
-    let outcome = "provider_error";
     try {
-      const response = await providerJson<Completion>(
-        `${process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1"}/chat/completions`,
-        {
-          method: "POST",
-          signal,
-          headers: {
-            Authorization: `Bearer ${required("OPENROUTER_API_KEY")}`,
-            "Content-Type": "application/json",
-            "X-Title": "Voyager",
-          },
-          body: JSON.stringify({
-            model,
-            stream: true,
-            messages,
-            max_tokens: prepared.maxTokens,
-            temperature: 0.3,
-            reasoning: { enabled: false },
-            stream_options: { include_usage: true },
-            response_format: {
-              type: "json_schema",
-              json_schema: {
-                name: "itinerary",
-                strict: true,
-                schema: z.toJSONSchema(prepared.schema),
+      return await retryRateLimit(
+        async () => {
+          await consumeQuota("llm", limit("LLM_DAILY_LIMIT", 40));
+          signal.throwIfAborted();
+          requestAttempt++;
+          let metrics: ChatMetrics = {};
+          let outcome = "provider_error";
+          try {
+            const response = await providerJson<Completion>(
+              `${process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1"}/chat/completions`,
+              {
+                method: "POST",
+                signal,
+                headers: {
+                  Authorization: `Bearer ${required("OPENROUTER_API_KEY")}`,
+                  "Content-Type": "application/json",
+                  "X-Title": "Voyager",
+                },
+                body: JSON.stringify({
+                  models,
+                  stream: true,
+                  messages,
+                  max_tokens: prepared.maxTokens,
+                  temperature: 0.3,
+                  reasoning: reasoningPreferences,
+                  stream_options: { include_usage: true },
+                  response_format: {
+                    type: "json_schema",
+                    json_schema: {
+                      name: "itinerary",
+                      strict: true,
+                      schema: z.toJSONSchema(prepared.schema),
+                    },
+                  },
+                  provider,
+                }),
               },
-            },
-            provider: {
-              require_parameters: true,
-              data_collection: "deny",
-              zdr: true,
-              max_price: { prompt: 0, completion: 0 },
-              sort: "throughput",
-            },
-          }),
+              totalTimeout,
+              "chat-stream",
+              {
+                requestId,
+                firstContentTimeout: limit("LLM_FIRST_CONTENT_TIMEOUT_MS", 45000),
+                idleTimeout: limit("LLM_IDLE_TIMEOUT_MS", 15000),
+                onContent: (delta) => previewParser.push(delta),
+                onMetrics: (value) => {
+                  metrics = value;
+                },
+              },
+            );
+            options.onProgress?.("checking_plan");
+            try {
+              const content = response.choices?.[0]?.message?.content;
+              if (!content) throw new Error("Empty response");
+              const output = prepared.schema.parse(JSON.parse(content));
+              if (
+                !output.clarification &&
+                (output.days.length !== dates.length ||
+                  output.days.some((day, index) => day.date !== dates[index]))
+              )
+                throw new Error("Incorrect trip dates");
+              outcome = "success";
+              return {
+                ...output,
+                days: output.days.map((day) => ({
+                  ...day,
+                  activities: day.activities.map((activity) => ({
+                    ...activity,
+                    candidateId: prepared.aliases.get(activity.candidateId)!.id,
+                  })),
+                })),
+              };
+            } catch {
+              outcome = "invalid_output";
+              throw new InvalidModelOutput();
+            }
+          } finally {
+            console.info(
+              JSON.stringify({
+                event: "llm_request_completed",
+                requestId,
+                requestedModel: model,
+                requestedModels: models,
+                requireZdr: provider.zdr,
+                dataCollection: provider.data_collection,
+                attempt: requestAttempt,
+                validationAttempt: attempt + 1,
+                outcome,
+                candidateCount: prepared.aliases.size,
+                dayCount: dates.length,
+                maxTokens: prepared.maxTokens,
+                ...metrics,
+              }),
+            );
+          }
         },
-        limit("LLM_TOTAL_TIMEOUT_MS", 90000),
-        "chat-stream",
         {
-          firstContentTimeout: limit("LLM_FIRST_CONTENT_TIMEOUT_MS", 45000),
-          idleTimeout: limit("LLM_IDLE_TIMEOUT_MS", 15000),
-          onContent: (delta) => previewParser.push(delta),
-          onMetrics: (value) => {
-            metrics = value;
+          signal,
+          deadlineAt,
+          maxRetries,
+          state: retryState,
+          onRetry(retry, delayMs) {
+            options.onPreview?.([]);
+            options.onProgress?.("planning_days");
+            console.info(
+              JSON.stringify({
+                event: "llm_retry_scheduled",
+                requestId,
+                retry,
+                delayMs,
+                remainingMs: Math.max(0, Math.round(deadlineAt - performance.now())),
+              }),
+            );
           },
         },
       );
-      options.onProgress?.("checking_plan");
-      try {
-        const content = response.choices?.[0]?.message?.content;
-        if (!content) throw new Error("Empty response");
-        const output = prepared.schema.parse(JSON.parse(content));
-        if (!output.clarification) {
-          if (
-            output.days.length !== dates.length ||
-            output.days.some((day, index) => day.date !== dates[index])
-          )
-            throw new Error("Incorrect trip dates");
-        }
-        outcome = "success";
-        return {
-          ...output,
-          days: output.days.map((day) => ({
-            ...day,
-            activities: day.activities.map((activity) => ({
-              ...activity,
-              candidateId: prepared.aliases.get(activity.candidateId)!.id,
-            })),
-          })),
-        };
-      } catch {
-        outcome = "invalid_output";
-        if (!attempt)
-          messages.push({
-            role: "user",
-            content:
-              "The previous response did not match the schema, requested dates, or candidate IDs. Correct these issues and return the complete JSON.",
-          });
-      }
     } catch (error) {
       if (signal.aborted && signal.reason?.name === "TimeoutError") throw timeoutError();
-      throw error;
-    } finally {
-      console.info(
-        JSON.stringify({
-          event: "llm_request_completed",
-          requestId,
-          requestedModel: /^[\w./:-]{1,120}$/.test(model) ? model : "invalid",
-          attempt: attempt + 1,
-          outcome,
-          candidateCount: prepared.aliases.size,
-          dayCount: dates.length,
-          maxTokens: prepared.maxTokens,
-          ...metrics,
-        }),
-      );
+      if (!(error instanceof InvalidModelOutput)) throw error;
+      if (!attempt)
+        messages.push({
+          role: "user",
+          content:
+            "The previous response did not match the schema, requested dates, or candidate IDs. Correct these issues and return the complete JSON.",
+        });
     }
   }
   throw new AppError(
