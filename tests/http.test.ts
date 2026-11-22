@@ -15,6 +15,70 @@ afterEach(() => {
 const logs = () => vi.mocked(console.error).mock.calls.map(([message]) => JSON.parse(message));
 
 describe("provider failure diagnostics", () => {
+  it("collects usage after a truncated finish frame without exposing partial output or reasoning", async () => {
+    vi.useFakeTimers();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    fetchMock.mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(value) {
+            controller = value;
+          },
+          cancel,
+        }),
+      ),
+    );
+    const metrics = vi.fn();
+    const result = expect(
+      providerJson("https://openrouter.ai/api/v1/chat/completions", {}, 10000, "chat-stream", {
+        onMetrics: metrics,
+      }),
+    ).rejects.toMatchObject({ code: "PROVIDER_RESPONSE", reason: "output_truncated" });
+    controller.enqueue(
+      new TextEncoder().encode(
+        'data: {"choices":[{"delta":{"content":"partial", "reasoning":"private thought"},"finish_reason":"length"}]}\n\n',
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    controller.enqueue(
+      new TextEncoder().encode(
+        'data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":2100,"completion_tokens_details":{"reasoning_tokens":1800}}}\n\ndata: [DONE]\n\n',
+      ),
+    );
+    await result;
+    expect(metrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        finishReason: "length",
+        completionTokens: 2100,
+        reasoningTokens: 1800,
+      }),
+    );
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(JSON.stringify(logs())).not.toMatch(/partial|private thought/);
+  });
+  it("bounds the wait for a missing usage footer after a known truncated finish", async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    fetchMock.mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode('data: {"choices":[{"finish_reason":"length"}]}\n\n'),
+            );
+          },
+          cancel,
+        }),
+      ),
+    );
+    const result = expect(
+      providerJson("https://openrouter.ai/api/v1/chat/completions", {}, 10000, "chat-stream"),
+    ).rejects.toMatchObject({ reason: "output_truncated" });
+    await vi.advanceTimersByTimeAsync(1001);
+    await result;
+    expect(cancel).toHaveBeenCalledOnce();
+  });
   it("reports mandatory-reasoning conflicts as nonretryable configuration errors", async () => {
     fetchMock.mockResolvedValue(
       Response.json(

@@ -55,7 +55,7 @@ export function prepareModelInput(input: TripInput, places: PlaceCandidate[], da
     aliases,
     day,
     schema,
-    maxTokens: Math.min(16000, 500 + dates.length * (80 + cap * 120)),
+    maxTokens: Math.min(16000, Math.max(8192, 4096 + 2 * (500 + dates.length * (80 + cap * 120)))),
     candidates: [...aliases].map(([id, place]) => ({
       id,
       name: place.name,

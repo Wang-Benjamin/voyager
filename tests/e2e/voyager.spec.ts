@@ -22,7 +22,9 @@ async function saveFixture(context: BrowserContext) {
   return (await response.json()).plan as Plan;
 }
 async function fillTrip(page: Page) {
-  const start = dateAfter(localToday(), 7);
+  const earliest = dateAfter(localToday(), 7);
+  const weekday = new Date(`${earliest}T12:00:00Z`).getUTCDay();
+  const start = dateAfter(earliest, (8 - weekday) % 7);
   await page.getByLabel("Destination", { exact: true }).fill("Lisbon, Portugal");
   await page.getByLabel("Start date", { exact: true }).fill(start);
   await page.getByLabel("End date", { exact: true }).fill(dateAfter(start, 2));
@@ -324,7 +326,7 @@ test("manual activities can be added, moved between days, and removed", async ({
   await expect(page.getByRole("button", { name: "Sunset by the river", exact: true })).toHaveCount(
     0,
   );
-  await page.getByRole("button", { name: /Day 2 Sun/ }).click();
+  await page.getByRole("button", { name: /^Day 2\b/ }).click();
   await page.getByRole("button", { name: "Options for Sunset by the river", exact: true }).click();
   await page.getByRole("menuitem", { name: "Remove activity", exact: true }).click();
   await page
@@ -347,7 +349,7 @@ test("AI review is scoped, discardable, and preserves unaffected days", async ({
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: "Apply changes", exact: true }).click();
   await expect(page.locator(".timeline-item")).toHaveCount(3);
-  await page.getByRole("button", { name: /Day 2 Sun/ }).click();
+  await page.getByRole("button", { name: /^Day 2\b/ }).click();
   await expect(page.locator(".timeline-item")).toHaveCount(4);
   await page.reload();
   await expect(page.locator(".timeline-item")).toHaveCount(3);

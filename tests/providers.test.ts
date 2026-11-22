@@ -1,6 +1,8 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { defaultTripInput, makeDemoTrip, demoCandidates } from "@/lib/domain/demo";
 import { tripDates } from "@/lib/domain/schema";
+import { dateAfter } from "@/lib/domain/planning";
+import { toMinor } from "@/lib/domain/itinerary";
 import { generateTrip, reviseTrip } from "@/lib/server/planner";
 import { googleDetails } from "@/lib/server/google";
 import { retrievePlaces } from "@/lib/server/places";
@@ -62,7 +64,250 @@ function validOutput() {
     })),
   };
 }
+function outputForDates(dates: string[]) {
+  const output = validOutput();
+  return { ...output, days: dates.map((date) => ({ ...structuredClone(output.days[0]), date })) };
+}
+function truncatedResponse(maxTokens: number, content = "") {
+  return new Response(
+    `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n` +
+      'data: {"choices":[{"finish_reason":"length"}]}\n\n' +
+      `data: ${JSON.stringify({ choices: [], usage: { completion_tokens: maxTokens, completion_tokens_details: { reasoning_tokens: maxTokens - 200 } } })}\n\n` +
+      "data: [DONE]\n\n",
+  );
+}
 describe("bounded LLM inference", () => {
+  it("keeps the same total deadline across batches and cancels the active provider stream", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("LLM_TOTAL_TIMEOUT_MS", "11000");
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("Total deadline", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    const cancel = vi.fn();
+    fetchMock
+      .mockImplementationOnce(async (_url, options) => {
+        const prompt = JSON.parse(JSON.parse(options!.body as string).messages[1].content);
+        await new Promise((resolve) => setTimeout(resolve, 8000));
+        return response(outputForDates(prompt.dates));
+      })
+      .mockResolvedValueOnce(new Response(new ReadableStream({ cancel })));
+    const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
+    const result = expect(generateTrip(input)).rejects.toHaveProperty("code", "PROVIDER_TIMEOUT");
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(3000);
+    await result;
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it("shares the two 429 retries across batches instead of replenishing retries for every batch", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("LLM_MAX_429_RETRIES", "2");
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    let calls = 0;
+    fetchMock.mockImplementation(async (_url, options) => {
+      calls++;
+      if (calls % 2) return Response.json({ error: { code: 429 } }, { status: 429 });
+      const prompt = JSON.parse(JSON.parse(options!.body as string).messages[1].content);
+      return response(outputForDates(prompt.dates));
+    });
+    const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
+    const result = expect(generateTrip(input)).rejects.toHaveProperty("code", "PROVIDER_LIMIT");
+    await vi.advanceTimersByTimeAsync(3000);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(consumeQuota).toHaveBeenCalledTimes(5);
+  });
+  it("keeps non-selected days intact when a revision spans multiple batches", async () => {
+    const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
+    const trip = makeDemoTrip(input)!;
+    const before = structuredClone(trip);
+    const selected = [trip.days[0], trip.days[2], trip.days[4], trip.days[6]];
+    fetchMock.mockImplementation(async (_url, options) => {
+      const prompt = JSON.parse(JSON.parse(options!.body as string).messages[1].content);
+      expect(prompt.currentItinerary.days.map((day: { date: string }) => day.date)).toEqual(
+        prompt.dates,
+      );
+      return response(outputForDates(prompt.dates));
+    });
+    const result = await reviseTrip(
+      trip,
+      selected.map((day) => day.id),
+      "More museums please",
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(trip).toEqual(before);
+    expect(result.kind).toBe("proposal");
+    if (result.kind !== "proposal") throw new Error("Expected a complete proposal");
+    expect(result.proposal.days.map((day) => day.id)).toEqual(trip.days.map((day) => day.id));
+    for (const day of trip.days.filter((day) => !selected.includes(day)))
+      expect(result.proposal.days.find((updated) => updated.id === day.id)).toEqual(day);
+    const prompts = fetchMock.mock.calls.map(([, options]) =>
+      JSON.parse(JSON.parse(options!.body as string).messages[1].content),
+    );
+    expect(prompts.flatMap((prompt) => prompt.dates)).toEqual(selected.map((day) => day.date));
+  });
+  it("returns no partial itinerary when quota is exhausted after an earlier batch succeeds", async () => {
+    const quotaError = new AppError(
+      429,
+      "QUOTA_LIMIT",
+      "Today's planning allowance has been used.",
+    );
+    vi.mocked(consumeQuota).mockResolvedValueOnce(undefined).mockRejectedValueOnce(quotaError);
+    fetchMock.mockImplementation(async (_url, options) => {
+      const prompt = JSON.parse(JSON.parse(options!.body as string).messages[1].content);
+      return response(outputForDates(prompt.dates));
+    });
+    const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
+    await expect(generateTrip(input)).rejects.toBe(quotaError);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(consumeQuota).toHaveBeenCalledTimes(2);
+  });
+  it("recovers a truncated two-day response with reasoning headroom, usage telemetry and one larger retry", async () => {
+    const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 1) };
+    const dates = tripDates(input.startDate, input.endDate);
+    const output = outputForDates(dates);
+    fetchMock
+      .mockImplementationOnce(async (_url, options) => {
+        const body = JSON.parse(options!.body as string);
+        expect(body.max_tokens).toBeGreaterThanOrEqual(8192);
+        const partial = JSON.stringify(outputForDates(dates.slice(0, 1))).slice(0, -2) + ",";
+        return truncatedResponse(body.max_tokens, partial);
+      })
+      .mockResolvedValueOnce(response(output));
+    const previews: unknown[] = [];
+    const result = await generateTrip(input, { onPreview: (days) => previews.push(days) });
+    expect(result.days.map((day) => day.date)).toEqual(dates);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(consumeQuota).toHaveBeenCalledTimes(2);
+    const requests = fetchMock.mock.calls.map(([, options]) => JSON.parse(options!.body as string));
+    expect(requests[1].max_tokens).toBeGreaterThan(requests[0].max_tokens);
+    expect(requests[1].max_tokens).toBeLessThanOrEqual(16000);
+    expect(requests[1].provider).toEqual(requests[0].provider);
+    expect(requests[1].reasoning).toEqual({ exclude: true });
+    expect(previews[0]).toHaveLength(1);
+    expect(previews[1]).toEqual([]);
+    expect(vi.mocked(console.info).mock.calls.map(([value]) => JSON.parse(value))).toContainEqual(
+      expect.objectContaining({
+        event: "llm_request_completed",
+        finishReason: "length",
+        completionTokens: requests[0].max_tokens,
+        reasoningTokens: requests[0].max_tokens - 200,
+      }),
+    );
+  });
+  it("stops after a second truncation without blaming trip length or returning a partial itinerary", async () => {
+    fetchMock.mockImplementation(async (_url, options) =>
+      truncatedResponse(JSON.parse(options!.body as string).max_tokens),
+    );
+    await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
+      code: "PROVIDER_RESPONSE",
+      retryable: true,
+      message: expect.stringContaining("preferences are kept"),
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(consumeQuota).toHaveBeenCalledTimes(2);
+  });
+  it.each(["EUR", "JPY"] as const)(
+    "generates all 14 intensive days in bounded batches with one shared %s budget and ordered previews",
+    async (currency) => {
+      const input = {
+        ...defaultTripInput(),
+        currency,
+        budget: 450.01,
+        pace: "intensive" as const,
+        endDate: dateAfter(defaultTripInput().startDate, 13),
+      };
+      const dates = tripDates(input.startDate, input.endDate);
+      const notes: string[] = [];
+      fetchMock.mockImplementation(async (_url, options) => {
+        const body = JSON.parse(options!.body as string);
+        const prompt = JSON.parse(body.messages[1].content);
+        expect(prompt.dates.length).toBeLessThanOrEqual(3);
+        expect(body.max_tokens).toBeLessThanOrEqual(16000);
+        const output = outputForDates(prompt.dates);
+        output.days.forEach((day) => {
+          day.activities = Array.from({ length: 8 }, () => ({ ...day.activities[0] }));
+        });
+        output.limitations = Array.from(
+          { length: 4 },
+          (_, index) =>
+            `${prompt.dates[0]} limitation ${index}: ` + "Verify suitability. ".repeat(8),
+        );
+        notes.push(...output.limitations);
+        const content = JSON.stringify(output);
+        return new Response(
+          `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`,
+        );
+      });
+      const previews: { date: string }[][] = [];
+      const result = await generateTrip(input, { onPreview: (days) => previews.push(days) });
+      expect(result.input).toEqual(input);
+      expect(result.days.map((day) => day.date)).toEqual(dates);
+      expect(result.days.every((day) => day.activities.length === 8)).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+      expect(consumeQuota).toHaveBeenCalledTimes(5);
+      expect(retrievePlaces).toHaveBeenCalledOnce();
+      const prompts = fetchMock.mock.calls.map(([, options]) =>
+        JSON.parse(JSON.parse(options!.body as string).messages[1].content),
+      );
+      expect(prompts.flatMap((prompt) => prompt.dates)).toEqual(dates);
+      expect(
+        prompts.reduce((total, prompt) => total + toMinor(prompt.input.budget, currency), 0),
+      ).toBe(toMinor(input.budget, currency));
+      expect(prompts.every((prompt) => prompt.input.budgetBasis === input.budgetBasis)).toBe(true);
+      expect(prompts[1].previousStops.map((day: { date: string }) => day.date)).toEqual(
+        dates.slice(0, 3),
+      );
+      expect(prompts[1].previousStops[0].names[0]).toBe(result.days[0].activities[0].name);
+      for (const preview of previews)
+        expect(preview.map((day) => day.date)).toEqual(dates.slice(0, preview.length));
+      expect(previews.at(-1)).toHaveLength(14);
+      expect(result.limitations.length).toBeLessThanOrEqual(20);
+      for (const note of notes) expect(result.limitations.join(" ")).toContain(note);
+    },
+  );
+  it("retries only the failed batch and keeps earlier day previews when repairing a long trip", async () => {
+    const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 6) };
+    let calls = 0;
+    fetchMock.mockImplementation(async (_url, options) => {
+      const body = JSON.parse(options!.body as string);
+      const prompt = JSON.parse(body.messages[1].content);
+      calls++;
+      return calls === 2
+        ? truncatedResponse(body.max_tokens)
+        : response(outputForDates(prompt.dates));
+    });
+    const previews = vi.fn();
+    const trip = await generateTrip(input, { onPreview: previews });
+    expect(trip.days).toHaveLength(7);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const requests = fetchMock.mock.calls.map(([, options]) => JSON.parse(options!.body as string));
+    expect(requests[1].messages).toEqual(requests[2].messages);
+    expect(requests[2].max_tokens).toBeGreaterThan(requests[1].max_tokens);
+    expect(previews.mock.calls.some(([days]) => days.length === 3)).toBe(true);
+    expect(previews.mock.calls.some(([days]) => days.length === 0)).toBe(false);
+  });
+  it("cancels between batches before reserving quota for more requests", async () => {
+    const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
+    const controller = new AbortController();
+    fetchMock.mockImplementation(async (_url, options) => {
+      const prompt = JSON.parse(JSON.parse(options!.body as string).messages[1].content);
+      return response(outputForDates(prompt.dates));
+    });
+    await expect(
+      generateTrip(input, {
+        signal: controller.signal,
+        onProgress(stage) {
+          if (stage === "planning_days" && fetchMock.mock.calls.length === 1) controller.abort();
+        },
+      }),
+    ).rejects.toHaveProperty("name", "AbortError");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(consumeQuota).toHaveBeenCalledOnce();
+  });
   it("generates through a mandatory-reasoning endpoint without exposing reasoning in previews, trips, or logs", async () => {
     fetchMock.mockImplementation(async (_url, options) => {
       const body = JSON.parse(options!.body as string);
@@ -186,7 +431,8 @@ describe("bounded LLM inference", () => {
       sort: "throughput",
     });
     expect(input.reasoning).toEqual({ exclude: true });
-    expect(input.max_tokens).toBeLessThan(4000);
+    expect(input.max_tokens).toBeGreaterThanOrEqual(8192);
+    expect(input.max_tokens).toBeLessThanOrEqual(16000);
     const prompt = JSON.parse(input.messages[1].content);
     expect(prompt.candidates[0].id).toBe("p1");
     expect(prompt.candidates[0]).not.toHaveProperty("address");

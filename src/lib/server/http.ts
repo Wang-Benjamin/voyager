@@ -123,6 +123,18 @@ export class ProviderRequestError extends AppError {
     this.contentReceived = contentReceived;
   }
 }
+export class ProviderResponseError extends AppError {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(
+      502,
+      "PROVIDER_RESPONSE",
+      "The travel service's response was incomplete. Your preferences are kept here. Please try again.",
+      true,
+    );
+    this.reason = reason;
+  }
+}
 function transportError(
   url: string,
   status: number | null,
@@ -224,14 +236,7 @@ export async function providerJson<T>(
             ? "invalid_json_response"
             : "interrupted_response";
       logFailure(url, response.status, { reasons: [reason] }, chat.requestId);
-      throw new AppError(
-        502,
-        "PROVIDER_RESPONSE",
-        reason === "output_truncated"
-          ? "The suggested trip was too long to finish. Try planning fewer days at a time."
-          : "The travel service's response was incomplete. Your preferences are kept here. Please try again.",
-        true,
-      );
+      throw new ProviderResponseError(reason);
     }
     if (mode === "chat-stream" && record(data).error) {
       const failure = record(record(data).error);

@@ -11,6 +11,7 @@ export type ChatMetrics = {
   promptTokens?: number;
   completionTokens?: number;
   reasoningTokens?: number;
+  finishReason?: "stop" | "length" | "content_filter" | "tool_calls" | "error";
   firstContentMs?: number;
   durationMs?: number;
   timeoutPhase?: "first_content" | "idle_content" | "total";
@@ -34,6 +35,7 @@ export class ChatDecoder {
   private json = false;
   private detected = false;
   private finished = false;
+  outputFailure: "output_truncated" | "output_filtered" | undefined;
   private error: { error: unknown; id?: unknown; provider?: unknown } | undefined;
   terminal = false;
   metrics: ChatMetrics = {};
@@ -68,8 +70,14 @@ export class ChatDecoder {
       this.content += delta.content;
       this.onContent(delta.content);
     }
-    if (choice.finish_reason === "length") throw new ProviderBodyError("output_truncated");
-    if (choice.finish_reason === "content_filter") throw new ProviderBodyError("output_filtered");
+    if (
+      ["stop", "length", "content_filter", "tool_calls", "error"].includes(
+        choice.finish_reason as string,
+      )
+    )
+      this.metrics.finishReason = choice.finish_reason as ChatMetrics["finishReason"];
+    if (choice.finish_reason === "length") this.outputFailure = "output_truncated";
+    if (choice.finish_reason === "content_filter") this.outputFailure = "output_filtered";
     if (choice.finish_reason || choice.message) this.finished = true;
   }
   private event() {
@@ -109,6 +117,7 @@ export class ChatDecoder {
       this.push("\n\n");
     }
     if (this.error) return this.error;
+    if (this.outputFailure) throw new ProviderBodyError(this.outputFailure);
     if (!this.finished || !this.content) throw new ProviderBodyError("incomplete_stream");
     return { model: this.metrics.model, choices: [{ message: { content: this.content } }] };
   }
@@ -123,6 +132,7 @@ export async function readChatBody(response: Response, signal: AbortSignal, deco
   signal.addEventListener("abort", cancel, { once: true });
   const utf8 = new TextDecoder();
   let bytes = 0;
+  let usageDeadline: ReturnType<typeof setTimeout> | undefined;
   try {
     signal.throwIfAborted();
     while (!decoder.terminal) {
@@ -132,10 +142,17 @@ export async function readChatBody(response: Response, signal: AbortSignal, deco
       bytes += value.byteLength;
       if (bytes > 8 * 1024 * 1024) throw new ProviderBodyError("response_too_large");
       decoder.push(utf8.decode(value, { stream: true }));
+      // Usage may follow the finish frame; allow a bounded drain before reporting failure.
+      if (decoder.outputFailure && !usageDeadline) usageDeadline = setTimeout(cancel, 1000);
     }
     decoder.push(utf8.decode());
     return decoder.result();
+  } catch (error) {
+    signal.throwIfAborted();
+    if (decoder.outputFailure) throw new ProviderBodyError(decoder.outputFailure);
+    throw error;
   } finally {
+    clearTimeout(usageDeadline);
     signal.removeEventListener("abort", cancel);
     cancel();
     reader.releaseLock();
