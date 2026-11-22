@@ -634,6 +634,12 @@ fieldset legend {
 .error-notice > svg {
   margin-top: 2px;
 }
+.basic-plan-notice {
+  color: var(--primary-hover);
+  background: var(--selected);
+  border-color: var(--border);
+  margin-bottom: 24px;
+}
 .error-notice p {
   margin: 0;
 }

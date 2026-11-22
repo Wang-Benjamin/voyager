@@ -146,15 +146,21 @@ export function ErrorNotice({
   message,
   action,
   onAction,
+  variant = "error",
 }: {
   message: string;
   action?: string;
   onAction?: () => void;
+  variant?: "error" | "basic-plan";
 }) {
   return (
-    <div className="error-notice" role="alert">
-      <AlertCircle size={19} />
+    <div
+      className={`error-notice${variant === "basic-plan" ? " basic-plan-notice" : ""}`}
+      role={variant === "basic-plan" ? "status" : "alert"}
+    >
+      {variant === "basic-plan" ? <Info size={19} aria-hidden="true" /> : <AlertCircle size={19} />}
       <div>
+        {variant === "basic-plan" ? <strong>Basic itinerary</strong> : null}
         <p>{message}</p>
         {action && onAction ? (
           <button className="text-button" type="button" onClick={onAction}>

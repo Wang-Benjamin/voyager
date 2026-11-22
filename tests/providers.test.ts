@@ -6,11 +6,16 @@ import { toMinor } from "@/lib/domain/itinerary";
 import { generateTrip, reviseTrip } from "@/lib/server/planner";
 import { googleDetails } from "@/lib/server/google";
 import { retrievePlaces } from "@/lib/server/places";
-import { consumeQuota } from "@/lib/server/quotas";
+import { consumePlanningQuota, consumeQuota } from "@/lib/server/quotas";
 import { AppError } from "@/lib/server/errors";
+import { planningModels, coolDownModel } from "@/lib/server/planning-models";
 
 vi.mock("@/lib/server/places", () => ({ retrievePlaces: vi.fn() }));
-vi.mock("@/lib/server/quotas", () => ({ consumeQuota: vi.fn() }));
+vi.mock("@/lib/server/quotas", () => ({ consumeQuota: vi.fn(), consumePlanningQuota: vi.fn() }));
+vi.mock("@/lib/server/planning-models", () => ({
+  planningModels: vi.fn(),
+  coolDownModel: vi.fn(),
+}));
 
 const fetchMock = vi.fn<typeof fetch>();
 beforeEach(() => {
@@ -24,7 +29,17 @@ beforeEach(() => {
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
-  vi.mocked(consumeQuota).mockClear();
+  vi.mocked(consumePlanningQuota).mockReset().mockResolvedValue(undefined);
+  vi.mocked(planningModels)
+    .mockReset()
+    .mockImplementation(async (models) =>
+      models.map((id) => ({
+        id: id === "openrouter/free" ? "test/fast:free" : id,
+        maxTokens: 8192,
+        reasoning: { exclude: true as const, enabled: false as const },
+        temperature: 0.3,
+      })),
+    );
   const data = demoCandidates("Lisbon")!;
   vi.mocked(retrievePlaces).mockResolvedValue({ ...data, center: data.candidates[0].location! });
 });
@@ -76,7 +91,184 @@ function truncatedResponse(maxTokens: number, content = "") {
       "data: [DONE]\n\n",
   );
 }
+async function reviseStrict(input = defaultTripInput()) {
+  const trip = makeDemoTrip(input)!;
+  const result = await reviseTrip(
+    trip,
+    trip.days.map((day) => day.id),
+    "More museums please",
+  );
+  if (result.kind !== "proposal") throw new Error("Expected a proposal");
+  return result.proposal;
+}
 describe("bounded LLM inference", () => {
+  it("switches models after one unsuccessful schema repair and bounds repeated invalid outputs", async () => {
+    vi.mocked(planningModels).mockResolvedValue([
+      { id: "test/invalid:free", maxTokens: 8192 },
+      { id: "test/valid:free", maxTokens: 8192 },
+    ]);
+    const invalid = { ...validOutput(), limitations: Array(5).fill("invalid") };
+    fetchMock
+      .mockResolvedValueOnce(response(invalid))
+      .mockResolvedValueOnce(response(invalid))
+      .mockResolvedValueOnce(response(validOutput()));
+    const previews = vi.fn();
+    await expect(generateTrip(defaultTripInput(), { onPreview: previews })).resolves.toMatchObject({
+      generationMethod: "ai",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(fetchMock.mock.calls[2][1]!.body as string).model).toBe("test/valid:free");
+    expect(coolDownModel).toHaveBeenCalledWith("test/invalid:free");
+    expect(previews.mock.calls.every(([days]) => days.length <= 3)).toBe(true);
+    vi.mocked(planningModels).mockResolvedValue([
+      { id: "test/one:free", maxTokens: 8192 },
+      { id: "test/two:free", maxTokens: 8192 },
+      { id: "test/three:free", maxTokens: 8192 },
+    ]);
+    fetchMock.mockClear().mockImplementation(async () => response("invalid JSON"));
+    await expect(generateTrip(defaultTripInput())).resolves.toMatchObject({
+      generationMethod: "basic",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+  it("fails over after a first-content timeout and applies each model's own capabilities", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("LLM_FIRST_CONTENT_TIMEOUT_MS", "20");
+    vi.mocked(planningModels).mockResolvedValue([
+      { id: "test/slow:free", maxTokens: 4096, reasoning: { enabled: false, exclude: true } },
+      { id: "test/plain:free", maxTokens: 8192 },
+    ]);
+    const cancel = vi.fn();
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(": OPENROUTER PROCESSING\n\n"));
+            },
+            cancel,
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(response(validOutput()));
+    const result = generateTrip(defaultTripInput());
+    await vi.advanceTimersByTimeAsync(21);
+    await expect(result).resolves.toMatchObject({ generationMethod: "ai" });
+    const bodies = fetchMock.mock.calls.map(([, options]) => JSON.parse(options!.body as string));
+    expect(bodies.map((body) => body.model)).toEqual(["test/slow:free", "test/plain:free"]);
+    expect(bodies[0].reasoning).toEqual({ enabled: false, exclude: true });
+    expect(bodies[0].max_tokens).toBeLessThanOrEqual(4096);
+    expect(bodies[1]).not.toHaveProperty("reasoning");
+    expect(bodies[1]).not.toHaveProperty("temperature");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(coolDownModel).toHaveBeenCalledWith("test/slow:free");
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(console.info).mock.calls.map(([entry]) => JSON.parse(entry))).toContainEqual(
+      expect.objectContaining({
+        event: "llm_request_completed",
+        requestedModel: "test/slow:free",
+        timeoutPhase: "first_content",
+        bodyBytes: expect.any(Number),
+        keepaliveFrames: 1,
+        headersMs: expect.any(Number),
+        firstByteMs: expect.any(Number),
+      }),
+    );
+  });
+  it("tries alternative eligible models after a privacy rejection without relaxing provider policy", async () => {
+    vi.mocked(planningModels).mockResolvedValue([
+      { id: "test/blocked:free", maxTokens: 8192 },
+      { id: "test/available:free", maxTokens: 8192 },
+    ]);
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { code: 404, message: "No endpoints found matching your data policy" } },
+          { status: 404 },
+        ),
+      )
+      .mockResolvedValueOnce(response(validOutput()));
+    await expect(generateTrip(defaultTripInput())).resolves.toMatchObject({
+      generationMethod: "ai",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [, options] of fetchMock.mock.calls)
+      expect(JSON.parse(options!.body as string).provider).toMatchObject({
+        data_collection: "deny",
+        zdr: false,
+        max_price: { prompt: 0, completion: 0 },
+      });
+  });
+  it("does not fail over after partial content; it clears previews and returns an honest complete basic plan", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("LLM_IDLE_TIMEOUT_MS", "20");
+    vi.mocked(planningModels).mockResolvedValue([
+      { id: "test/interrupted:free", maxTokens: 8192 },
+      { id: "test/unused:free", maxTokens: 8192 },
+    ]);
+    const partial =
+      JSON.stringify(outputForDates([defaultTripInput().startDate])).slice(0, -2) + ",";
+    fetchMock.mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                `data: ${JSON.stringify({ choices: [{ delta: { content: partial } }] })}\n\n`,
+              ),
+            );
+          },
+        }),
+      ),
+    );
+    const previews = vi.fn();
+    const result = generateTrip(defaultTripInput(), { onPreview: previews });
+    await vi.advanceTimersByTimeAsync(21);
+    const trip = await result;
+    expect(trip.generationMethod).toBe("basic");
+    expect(trip.days).toHaveLength(3);
+    expect(
+      trip.days.every((day) =>
+        day.activities.every(
+          (activity) => activity.cost === null && activity.sources[0].id === activity.placeId,
+        ),
+      ),
+    ).toBe(true);
+    expect(previews.mock.calls.at(-1)?.[0]).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+  it("uses no inference quota when no suitable model exists and never falls back after user cancellation", async () => {
+    vi.mocked(planningModels).mockRejectedValue(
+      new AppError(503, "AI_MODELS_UNAVAILABLE", "No eligible free model"),
+    );
+    const trip = await generateTrip(defaultTripInput());
+    expect(trip.generationMethod).toBe("basic");
+    expect(trip.limitations.join(" ")).toContain("Free-text requests have not been interpreted");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(consumePlanningQuota).not.toHaveBeenCalled();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      generateTrip(defaultTripInput(), { signal: controller.signal }),
+    ).rejects.toHaveProperty("name", "AbortError");
+  });
+  it("does not retry or route around a reported account daily limit", async () => {
+    vi.stubEnv("LLM_MAX_429_RETRIES", "2");
+    vi.mocked(planningModels).mockResolvedValue([
+      { id: "test/one:free", maxTokens: 8192 },
+      { id: "test/two:free", maxTokens: 8192 },
+    ]);
+    fetchMock.mockResolvedValue(
+      Response.json(
+        { error: { code: 429, message: "Free model daily limit reached" } },
+        { status: 429 },
+      ),
+    );
+    await expect(generateTrip(defaultTripInput())).resolves.toMatchObject({
+      generationMethod: "basic",
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
   it("keeps the same total deadline across batches and cancels the active provider stream", async () => {
     vi.useFakeTimers();
     vi.stubEnv("LLM_TOTAL_TIMEOUT_MS", "11000");
@@ -94,7 +286,7 @@ describe("bounded LLM inference", () => {
       })
       .mockResolvedValueOnce(new Response(new ReadableStream({ cancel })));
     const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
-    const result = expect(generateTrip(input)).rejects.toHaveProperty("code", "PROVIDER_TIMEOUT");
+    const result = expect(reviseStrict(input)).rejects.toHaveProperty("code", "PROVIDER_TIMEOUT");
     await vi.advanceTimersByTimeAsync(8000);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(3000);
@@ -114,11 +306,11 @@ describe("bounded LLM inference", () => {
       return response(outputForDates(prompt.dates));
     });
     const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
-    const result = expect(generateTrip(input)).rejects.toHaveProperty("code", "PROVIDER_LIMIT");
+    const result = expect(reviseStrict(input)).rejects.toHaveProperty("code", "PROVIDER_LIMIT");
     await vi.advanceTimersByTimeAsync(3000);
     await result;
     expect(fetchMock).toHaveBeenCalledTimes(5);
-    expect(consumeQuota).toHaveBeenCalledTimes(5);
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(5);
   });
   it("keeps non-selected days intact when a revision spans multiple batches", async () => {
     const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
@@ -152,18 +344,23 @@ describe("bounded LLM inference", () => {
   it("returns no partial itinerary when quota is exhausted after an earlier batch succeeds", async () => {
     const quotaError = new AppError(
       429,
-      "QUOTA_LIMIT",
+      "QUOTA_REACHED",
       "Today's planning allowance has been used.",
     );
-    vi.mocked(consumeQuota).mockResolvedValueOnce(undefined).mockRejectedValueOnce(quotaError);
+    vi.mocked(consumePlanningQuota)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(quotaError);
     fetchMock.mockImplementation(async (_url, options) => {
       const prompt = JSON.parse(JSON.parse(options!.body as string).messages[1].content);
       return response(outputForDates(prompt.dates));
     });
     const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
-    await expect(generateTrip(input)).rejects.toBe(quotaError);
+    await expect(generateTrip(input)).resolves.toMatchObject({
+      generationMethod: "basic",
+      days: expect.arrayContaining([expect.objectContaining({ date: input.endDate })]),
+    });
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(consumeQuota).toHaveBeenCalledTimes(2);
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(2);
   });
   it("recovers a truncated two-day response with reasoning headroom, usage telemetry and one larger retry", async () => {
     const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 1) };
@@ -172,7 +369,7 @@ describe("bounded LLM inference", () => {
     fetchMock
       .mockImplementationOnce(async (_url, options) => {
         const body = JSON.parse(options!.body as string);
-        expect(body.max_tokens).toBeGreaterThanOrEqual(8192);
+        expect(body.max_tokens).toBeGreaterThanOrEqual(2048);
         const partial = JSON.stringify(outputForDates(dates.slice(0, 1))).slice(0, -2) + ",";
         return truncatedResponse(body.max_tokens, partial);
       })
@@ -181,12 +378,12 @@ describe("bounded LLM inference", () => {
     const result = await generateTrip(input, { onPreview: (days) => previews.push(days) });
     expect(result.days.map((day) => day.date)).toEqual(dates);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(consumeQuota).toHaveBeenCalledTimes(2);
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(2);
     const requests = fetchMock.mock.calls.map(([, options]) => JSON.parse(options!.body as string));
     expect(requests[1].max_tokens).toBeGreaterThan(requests[0].max_tokens);
-    expect(requests[1].max_tokens).toBeLessThanOrEqual(16000);
+    expect(requests[1].max_tokens).toBeLessThanOrEqual(8192);
     expect(requests[1].provider).toEqual(requests[0].provider);
-    expect(requests[1].reasoning).toEqual({ exclude: true });
+    expect(requests[1].reasoning).toEqual({ exclude: true, enabled: false });
     expect(previews[0]).toHaveLength(1);
     expect(previews[1]).toEqual([]);
     expect(vi.mocked(console.info).mock.calls.map(([value]) => JSON.parse(value))).toContainEqual(
@@ -202,13 +399,11 @@ describe("bounded LLM inference", () => {
     fetchMock.mockImplementation(async (_url, options) =>
       truncatedResponse(JSON.parse(options!.body as string).max_tokens),
     );
-    await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
-      code: "PROVIDER_RESPONSE",
-      retryable: true,
-      message: expect.stringContaining("preferences are kept"),
+    await expect(generateTrip(defaultTripInput())).resolves.toMatchObject({
+      generationMethod: "basic",
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(consumeQuota).toHaveBeenCalledTimes(2);
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(2);
   });
   it.each(["EUR", "JPY"] as const)(
     "generates all 14 intensive days in bounded batches with one shared %s budget and ordered previews",
@@ -226,7 +421,7 @@ describe("bounded LLM inference", () => {
         const body = JSON.parse(options!.body as string);
         const prompt = JSON.parse(body.messages[1].content);
         expect(prompt.dates.length).toBeLessThanOrEqual(3);
-        expect(body.max_tokens).toBeLessThanOrEqual(16000);
+        expect(body.max_tokens).toBeLessThanOrEqual(8192);
         const output = outputForDates(prompt.dates);
         output.days.forEach((day) => {
           day.activities = Array.from({ length: 8 }, () => ({ ...day.activities[0] }));
@@ -248,7 +443,7 @@ describe("bounded LLM inference", () => {
       expect(result.days.map((day) => day.date)).toEqual(dates);
       expect(result.days.every((day) => day.activities.length === 8)).toBe(true);
       expect(fetchMock).toHaveBeenCalledTimes(5);
-      expect(consumeQuota).toHaveBeenCalledTimes(5);
+      expect(consumePlanningQuota).toHaveBeenCalledTimes(5);
       expect(retrievePlaces).toHaveBeenCalledOnce();
       const prompts = fetchMock.mock.calls.map(([, options]) =>
         JSON.parse(JSON.parse(options!.body as string).messages[1].content),
@@ -306,21 +501,12 @@ describe("bounded LLM inference", () => {
       }),
     ).rejects.toHaveProperty("name", "AbortError");
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(consumeQuota).toHaveBeenCalledOnce();
+    expect(consumePlanningQuota).toHaveBeenCalledOnce();
   });
-  it("generates through a mandatory-reasoning endpoint without exposing reasoning in previews, trips, or logs", async () => {
+  it("does not expose unexpected reasoning fields from a provider in previews, trips, or logs", async () => {
     fetchMock.mockImplementation(async (_url, options) => {
       const body = JSON.parse(options!.body as string);
-      if (body.reasoning?.enabled === false || body.reasoning?.effort === "none")
-        return Response.json(
-          {
-            error: {
-              code: 400,
-              message: "Reasoning is mandatory for this endpoint and cannot be disabled.",
-            },
-          },
-          { status: 400 },
-        );
+      expect(body.reasoning).toEqual({ exclude: true, enabled: false });
       return new Response(
         'data: {"model":"test/mandatory-reasoning:free","choices":[{"delta":{"reasoning":"private internal reasoning","reasoning_details":[{"text":"private internal reasoning"}]}}]}\n\n' +
           `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(validOutput()) } }] })}\n\n` +
@@ -334,9 +520,9 @@ describe("bounded LLM inference", () => {
     expect(trip.days).toHaveLength(3);
     expect(fetchMock).toHaveBeenCalledOnce();
     const body = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
-    expect(body.models).toEqual(["openrouter/free"]);
-    expect(body.reasoning).toEqual({ exclude: true });
-    expect(body.max_tokens).toBeLessThanOrEqual(16000);
+    expect(body.model).toBe("test/fast:free");
+    expect(body.reasoning).toEqual({ exclude: true, enabled: false });
+    expect(body.max_tokens).toBeLessThanOrEqual(8192);
     expect(body.provider).toMatchObject({
       data_collection: "deny",
       zdr: false,
@@ -395,15 +581,13 @@ describe("bounded LLM inference", () => {
         { status: 404 },
       ),
     );
-    await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
-      code: "PROVIDER_POLICY",
-      status: 503,
-      retryable: false,
+    await expect(generateTrip(defaultTripInput())).resolves.toMatchObject({
+      generationMethod: "basic",
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(consumeQuota).toHaveBeenCalledTimes(1);
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(1);
     const input = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
-    expect(input.models).toEqual(["openrouter/free"]);
+    expect(input.model).toBe("test/fast:free");
     expect(input.provider).toMatchObject({
       zdr: false,
       data_collection: "deny",
@@ -420,25 +604,25 @@ describe("bounded LLM inference", () => {
     expect(result.days).toHaveLength(3);
     expect(result.days[0].activities[0].costStatus).toBe("unknown");
     const input = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
-    expect(input.models).toEqual(["openrouter/free", "test-provider/test-model:free"]);
-    expect(input).not.toHaveProperty("model");
+    expect(input.model).toBe("test/fast:free");
+    expect(input).not.toHaveProperty("models");
     expect(input.provider).toMatchObject({
       require_parameters: true,
       allow_fallbacks: true,
       data_collection: "deny",
       zdr: false,
       max_price: { prompt: 0, completion: 0 },
-      sort: "throughput",
+      sort: "latency",
     });
-    expect(input.reasoning).toEqual({ exclude: true });
-    expect(input.max_tokens).toBeGreaterThanOrEqual(8192);
-    expect(input.max_tokens).toBeLessThanOrEqual(16000);
+    expect(input.reasoning).toEqual({ exclude: true, enabled: false });
+    expect(input.max_tokens).toBeGreaterThanOrEqual(2048);
+    expect(input.max_tokens).toBeLessThanOrEqual(8192);
     const prompt = JSON.parse(input.messages[1].content);
     expect(prompt.candidates[0].id).toBe("p1");
     expect(prompt.candidates[0]).not.toHaveProperty("address");
     expect(result.days[0].activities[0].placeId).toBe(demoCandidates("Lisbon")!.candidates[0].id);
     expect(input.response_format.type).toBe("json_schema");
-    expect(consumeQuota).toHaveBeenCalledWith("llm", 40);
+    expect(consumePlanningQuota).toHaveBeenCalledWith();
   });
   it("previews completed days before the full response and logs timing without private input", async () => {
     let upstream!: ReadableStreamDefaultController<Uint8Array>;
@@ -550,8 +734,8 @@ describe("bounded LLM inference", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     fetchMock.mockClear();
     fetchMock.mockImplementation(async () => response("not-json"));
-    await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
-      code: "GENERATION_INVALID",
+    await expect(generateTrip(defaultTripInput())).resolves.toMatchObject({
+      generationMethod: "basic",
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -570,13 +754,13 @@ describe("bounded LLM inference", () => {
   });
   it("rejects paid model configuration and preserves explicit quota errors", async () => {
     vi.stubEnv("OPENROUTER_MODEL", "paid/model");
-    await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
-      code: "FREE_MODEL_REQUIRED",
+    await expect(generateTrip(defaultTripInput())).resolves.toMatchObject({
+      generationMethod: "basic",
     });
     expect(fetchMock).not.toHaveBeenCalled();
     vi.stubEnv("OPENROUTER_MODEL", "openrouter/free");
     fetchMock.mockResolvedValue(new Response("{}", { status: 429 }));
-    await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
+    await expect(reviseStrict(defaultTripInput())).rejects.toMatchObject({
       code: "PROVIDER_LIMIT",
       status: 429,
     });
@@ -587,18 +771,16 @@ describe("bounded LLM inference", () => {
     fetchMock.mockResolvedValue(response(validOutput()));
     await generateTrip(defaultTripInput());
     const input = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
-    expect(input.models).toEqual(["openrouter/free"]);
+    expect(input.model).toBe("test/fast:free");
     expect(input.provider).toMatchObject({ zdr: true, data_collection: "deny" });
   });
   it("rejects an invalid ZDR value before reserving model quota or sending a request", async () => {
     vi.stubEnv("OPENROUTER_REQUIRE_ZDR", "invalid");
-    await expect(generateTrip(defaultTripInput())).rejects.toMatchObject({
-      code: "PROVIDER_SETUP",
-      status: 503,
-      retryable: false,
+    await expect(generateTrip(defaultTripInput())).resolves.toMatchObject({
+      generationMethod: "basic",
     });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(consumeQuota).not.toHaveBeenCalled();
+    expect(consumePlanningQuota).not.toHaveBeenCalled();
   });
   it("retries a pre-content 429 with the same fallback list, counts quota, and reports the selected model", async () => {
     vi.stubEnv("OPENROUTER_FALLBACK_MODELS", "test-provider/test-model:free");
@@ -628,10 +810,11 @@ describe("bounded LLM inference", () => {
     await vi.advanceTimersByTimeAsync(1);
     await expect(result).resolves.toHaveProperty("schemaVersion", 1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(consumeQuota).toHaveBeenCalledTimes(2);
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(2);
     expect(previews).toHaveBeenCalledWith([]);
     const requests = fetchMock.mock.calls.map(([, options]) => JSON.parse(options!.body as string));
-    expect(requests[0].models).toEqual(requests[1].models);
+    expect(requests[0].model).toBe("test/fast:free");
+    expect(requests[1].model).toBe("test-provider/test-model:free");
     const logs = vi.mocked(console.info).mock.calls.map(([value]) => JSON.parse(value));
     expect(logs).toContainEqual(
       expect.objectContaining({ event: "llm_retry_scheduled", retry: 1, delayMs: 3000 }),
@@ -654,14 +837,14 @@ describe("bounded LLM inference", () => {
       .mockResolvedValueOnce(limitResponse())
       .mockResolvedValueOnce(response("not-json"))
       .mockImplementation(async () => limitResponse());
-    const result = expect(generateTrip(defaultTripInput())).rejects.toHaveProperty(
+    const result = expect(reviseStrict(defaultTripInput())).rejects.toHaveProperty(
       "code",
       "PROVIDER_LIMIT",
     );
     await vi.advanceTimersByTimeAsync(3000);
     await result;
     expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(consumeQuota).toHaveBeenCalledTimes(4);
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(4);
     const requests = fetchMock.mock.calls.map(([, options]) => JSON.parse(options!.body as string));
     expect(requests[1].messages).toHaveLength(2);
     expect(requests[2].messages).toHaveLength(3);
@@ -691,7 +874,7 @@ describe("bounded LLM inference", () => {
       .mockResolvedValueOnce(new Response(new ReadableStream({ cancel })));
     let complete = false;
     const result = expect(
-      generateTrip(defaultTripInput()).finally(() => {
+      reviseStrict(defaultTripInput()).finally(() => {
         complete = true;
       }),
     ).rejects.toHaveProperty("code", "PROVIDER_TIMEOUT");
@@ -719,13 +902,13 @@ describe("bounded LLM inference", () => {
     await result;
     await vi.advanceTimersByTimeAsync(5000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(consumeQuota).toHaveBeenCalledTimes(1);
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(1);
   });
   it("stops at the application quota before sending a retry", async () => {
     vi.useFakeTimers();
     vi.stubEnv("LLM_MAX_429_RETRIES", "2");
     vi.spyOn(Math, "random").mockReturnValue(0);
-    vi.mocked(consumeQuota)
+    vi.mocked(consumePlanningQuota)
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(
         new AppError(429, "DAILY_LIMIT", "The daily allowance has been reached."),
@@ -733,14 +916,14 @@ describe("bounded LLM inference", () => {
     fetchMock.mockImplementation(async () =>
       Response.json({ error: { code: 429 } }, { status: 429 }),
     );
-    const result = expect(generateTrip(defaultTripInput())).rejects.toHaveProperty(
+    const result = expect(reviseStrict(defaultTripInput())).rejects.toHaveProperty(
       "code",
       "DAILY_LIMIT",
     );
     await vi.advanceTimersByTimeAsync(5000);
     await result;
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(consumeQuota).toHaveBeenCalledTimes(2);
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(2);
   });
 });
 describe("Google enrichment", () => {

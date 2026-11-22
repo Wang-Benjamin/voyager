@@ -74,6 +74,8 @@ Destination search uses an authored combobox with a matching-width suggestion li
 
 Inputs and select triggers share `--control-height: 48px`. The shared `--ease` is `cubic-bezier(0.22, 1, 0.36, 1)` with 160ms feedback. Hover changes surface or border; focus remains visible; disabled actions cannot fire. Use an app-owned spinner for loading. Notifications are polite live regions; errors needing action remain inline. Honor reduced motion. Every drag operation also has move buttons.
 
+A basic itinerary uses the shared notice primitive with the selected teal surface, ink/teal text and an information icon. Its persistent Basic itinerary label discloses unavailable AI planning and the need to review costs and specific requests. The notice is visible on saved and public trips; it is not a transient toast or an error state.
+
 The first username letter, uppercased, is the only account avatar. Do not offer an image upload. Show cost estimates and unknown values plainly; zero is a known free activity, not missing data.
 
 ## Do's and Don'ts

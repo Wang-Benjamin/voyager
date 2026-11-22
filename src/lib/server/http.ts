@@ -116,16 +116,39 @@ function upstreamError(status: number, diagnostic: ProviderDiagnostic) {
 export class ProviderRequestError extends AppError {
   readonly diagnostic: ProviderDiagnostic;
   readonly contentReceived: boolean;
+  readonly providerStatus: number;
   constructor(status: number, diagnostic: ProviderDiagnostic, contentReceived = false) {
     const mapped = upstreamError(status, diagnostic);
     super(mapped.status, mapped.code, mapped.message, mapped.retryable);
     this.diagnostic = diagnostic;
     this.contentReceived = contentReceived;
+    this.providerStatus = status;
+  }
+}
+export class ProviderTransportError extends AppError {
+  readonly contentReceived: boolean;
+  readonly timeoutPhase?: "first_content" | "idle_content" | "total";
+  constructor(
+    timedOut: boolean,
+    contentReceived: boolean,
+    phase?: "first_content" | "idle_content" | "total",
+  ) {
+    super(
+      timedOut ? 504 : 502,
+      timedOut ? "PROVIDER_TIMEOUT" : "PROVIDER_UNAVAILABLE",
+      timedOut
+        ? "AI planning is taking longer than expected. Your preferences are kept here. Please try again."
+        : "The AI service is unavailable right now. Please try again later.",
+      true,
+    );
+    this.contentReceived = contentReceived;
+    this.timeoutPhase = phase;
   }
 }
 export class ProviderResponseError extends AppError {
   readonly reason: string;
-  constructor(reason: string) {
+  readonly contentReceived: boolean;
+  constructor(reason: string, contentReceived = false) {
     super(
       502,
       "PROVIDER_RESPONSE",
@@ -133,6 +156,7 @@ export class ProviderResponseError extends AppError {
       true,
     );
     this.reason = reason;
+    this.contentReceived = contentReceived;
   }
 }
 function transportError(
@@ -141,24 +165,14 @@ function transportError(
   error: unknown,
   signal: AbortSignal,
   requestId?: string,
+  contentReceived = false,
+  phase?: "first_content" | "idle_content" | "total",
 ) {
   const timedOut =
     signal.reason?.name === "TimeoutError" ||
     (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name));
   logFailure(url, status, { reasons: [timedOut ? "timeout" : "network_error"] }, requestId);
-  return timedOut
-    ? new AppError(
-        504,
-        "PROVIDER_TIMEOUT",
-        "The travel service stopped responding. Your preferences are kept here. Please try again in a moment.",
-        true,
-      )
-    : new AppError(
-        502,
-        "PROVIDER_UNAVAILABLE",
-        "The travel service is unavailable right now. Please try again later.",
-        true,
-      );
+  return new ProviderTransportError(timedOut, contentReceived, phase);
 }
 export async function providerJson<T>(
   url: string,
@@ -170,6 +184,10 @@ export async function providerJson<T>(
   const started = performance.now();
   const contentDeadline = new AbortController();
   let firstContentMs: number | undefined;
+  let headersMs: number | undefined;
+  let firstByteMs: number | undefined;
+  let firstFrameMs: number | undefined;
+  let responseType: "sse" | "json" | "other" | undefined;
   let timeoutPhase: "first_content" | "idle_content" | "total" | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const arm = (ms: number, phase: "first_content" | "idle_content") => {
@@ -179,11 +197,16 @@ export async function providerJson<T>(
       contentDeadline.abort(new DOMException("Provider content deadline exceeded", "TimeoutError"));
     }, ms);
   };
-  const decoder = new ChatDecoder((content) => {
-    firstContentMs ??= Math.round(performance.now() - started);
-    if (mode === "chat-stream") arm(chat.idleTimeout ?? timeout, "idle_content");
-    chat.onContent?.(content);
-  });
+  const decoder = new ChatDecoder(
+    (content) => {
+      firstContentMs ??= Math.round(performance.now() - started);
+      if (mode === "chat-stream") arm(chat.idleTimeout ?? timeout, "idle_content");
+      chat.onContent?.(content);
+    },
+    () => {
+      firstFrameMs ??= Math.round(performance.now() - started);
+    },
+  );
   if (mode === "chat-stream") arm(chat.firstContentTimeout ?? timeout, "first_content");
   const signal = options.signal
     ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout), contentDeadline.signal])
@@ -201,9 +224,16 @@ export async function providerJson<T>(
         cache: "no-store",
         redirect: "error",
       });
+      headersMs = Math.round(performance.now() - started);
+      const contentType = response.headers.get("Content-Type") ?? "";
+      responseType = contentType.includes("text/event-stream")
+        ? "sse"
+        : contentType.includes("application/json")
+          ? "json"
+          : "other";
     } catch (error) {
       if (options.signal?.aborted) throw error;
-      throw transportError(url, null, error, signal, chat.requestId);
+      throw transportError(url, null, error, signal, chat.requestId, false, timeoutPhase);
     }
     if (!response.ok) {
       let diagnostic: ProviderDiagnostic;
@@ -220,7 +250,9 @@ export async function providerJson<T>(
     try {
       data =
         mode === "chat-stream"
-          ? await readChatBody(response, signal, decoder)
+          ? await readChatBody(response, signal, decoder, () => {
+              firstByteMs ??= Math.round(performance.now() - started);
+            })
           : JSON.parse(await readBody(response, signal, 2 * 1024 * 1024));
     } catch (error) {
       if (options.signal?.aborted) throw error;
@@ -228,7 +260,15 @@ export async function providerJson<T>(
         signal.aborted ||
         (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
       )
-        throw transportError(url, response.status, error, signal, chat.requestId);
+        throw transportError(
+          url,
+          response.status,
+          error,
+          signal,
+          chat.requestId,
+          firstContentMs !== undefined,
+          timeoutPhase,
+        );
       const reason =
         error instanceof ProviderBodyError
           ? error.reason
@@ -236,7 +276,7 @@ export async function providerJson<T>(
             ? "invalid_json_response"
             : "interrupted_response";
       logFailure(url, response.status, { reasons: [reason] }, chat.requestId);
-      throw new ProviderResponseError(reason);
+      throw new ProviderResponseError(reason, firstContentMs !== undefined);
     }
     if (mode === "chat-stream" && record(data).error) {
       const failure = record(record(data).error);
@@ -255,6 +295,10 @@ export async function providerJson<T>(
       if (signal.aborted && signal.reason?.name === "TimeoutError") timeoutPhase ??= "total";
       chat.onMetrics?.({
         ...decoder.metrics,
+        headersMs,
+        firstByteMs,
+        firstFrameMs,
+        responseType,
         firstContentMs,
         durationMs: Math.round(performance.now() - started),
         ...(timeoutPhase ? { timeoutPhase } : {}),

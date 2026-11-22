@@ -41,7 +41,7 @@ describe("free model routing configuration", () => {
         data_collection: "deny",
         zdr: false,
         max_price: { prompt: 0, completion: 0 },
-        sort: "throughput",
+        sort: "latency",
       });
     },
   );

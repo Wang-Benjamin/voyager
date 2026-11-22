@@ -565,6 +565,12 @@ export function TripWorkspace({
           ) : null}
         </div>
       </header>
+      {trip.generationMethod === "basic" ? (
+        <ErrorNotice
+          variant="basic-plan"
+          message="AI planning was unavailable. This draft uses retrieved places. Review costs and your dietary, mobility, or other requests before traveling."
+        />
+      ) : null}
       {error ? (
         <div className="workspace-error">
           <ErrorNotice message={error} />

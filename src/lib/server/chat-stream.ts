@@ -13,6 +13,14 @@ export type ChatMetrics = {
   reasoningTokens?: number;
   finishReason?: "stop" | "length" | "content_filter" | "tool_calls" | "error";
   firstContentMs?: number;
+  headersMs?: number;
+  firstByteMs?: number;
+  firstFrameMs?: number;
+  responseType?: "sse" | "json" | "other";
+  bodyBytes?: number;
+  streamFrames?: number;
+  keepaliveFrames?: number;
+  reasoningObserved?: boolean;
   durationMs?: number;
   timeoutPhase?: "first_content" | "idle_content" | "total";
 };
@@ -40,10 +48,14 @@ export class ChatDecoder {
   terminal = false;
   metrics: ChatMetrics = {};
   private onContent: (content: string) => void;
-  constructor(onContent: (content: string) => void = () => {}) {
+  private onFrame: () => void;
+  constructor(onContent: (content: string) => void = () => {}, onFrame: () => void = () => {}) {
     this.onContent = onContent;
+    this.onFrame = onFrame;
   }
   private accept(value: unknown) {
+    this.onFrame();
+    this.metrics.streamFrames = (this.metrics.streamFrames ?? 0) + 1;
     const chunk = object(value);
     if (typeof chunk.id === "string" && /^gen-\d{8,16}-[a-zA-Z0-9]{6,80}$/.test(chunk.id))
       this.metrics.generationId = chunk.id;
@@ -66,6 +78,12 @@ export class ChatDecoder {
     }
     const choice = object(Array.isArray(chunk.choices) ? chunk.choices[0] : null);
     const delta = object(choice.delta ?? choice.message);
+    if (
+      (typeof delta.reasoning === "string" && delta.reasoning.length) ||
+      (typeof delta.reasoning_content === "string" && delta.reasoning_content.length) ||
+      (Array.isArray(delta.reasoning_details) && delta.reasoning_details.length)
+    )
+      this.metrics.reasoningObserved = true;
     if (typeof delta.content === "string" && delta.content.length) {
       this.content += delta.content;
       this.onContent(delta.content);
@@ -105,6 +123,8 @@ export class ChatDecoder {
       this.buffer = this.buffer.slice(end + 1);
       if (!line.trim()) this.event();
       else if (line.startsWith("data:")) this.data.push(line.slice(5).trimStart());
+      else if (line.startsWith(":"))
+        this.metrics.keepaliveFrames = (this.metrics.keepaliveFrames ?? 0) + 1;
       else if (!line.startsWith(":") && !/^(event|id|retry):/.test(line))
         throw new ProviderBodyError("invalid_stream_frame");
     }
@@ -123,7 +143,12 @@ export class ChatDecoder {
   }
 }
 
-export async function readChatBody(response: Response, signal: AbortSignal, decoder: ChatDecoder) {
+export async function readChatBody(
+  response: Response,
+  signal: AbortSignal,
+  decoder: ChatDecoder,
+  onBytes?: () => void,
+) {
   const reader = response.body?.getReader();
   if (!reader) throw new ProviderBodyError("empty_response");
   const cancel = () => {
@@ -140,6 +165,8 @@ export async function readChatBody(response: Response, signal: AbortSignal, deco
       signal.throwIfAborted();
       if (done) break;
       bytes += value.byteLength;
+      decoder.metrics.bodyBytes = bytes;
+      onBytes?.();
       if (bytes > 8 * 1024 * 1024) throw new ProviderBodyError("response_too_large");
       decoder.push(utf8.decode(value, { stream: true }));
       // Usage may follow the finish frame; allow a bounded drain before reporting failure.

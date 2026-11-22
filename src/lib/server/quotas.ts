@@ -1,8 +1,32 @@
 import "server-only";
 import { createHmac } from "node:crypto";
 import { repository } from "./repository";
-import { configured, sessionSecret } from "./config";
+import { configured, sessionSecret, limit } from "./config";
 import { AppError } from "./errors";
+
+export async function consumePlanningQuota() {
+  await repository().transaction(async (tx) => {
+    const now = Date.now();
+    const day = new Date(now).toISOString().slice(0, 10);
+    const [daily, rate] = await Promise.all([
+      tx.get<{ count: number }>("usage", `llm_${day}`),
+      tx.get<{ starts: number[] }>("usage", "llm_rate"),
+    ]);
+    const starts = (rate?.starts ?? []).filter((start) => start > now - 60000);
+    if (
+      (daily?.count ?? 0) >= limit("LLM_DAILY_LIMIT", 40) ||
+      starts.length >= limit("LLM_MINUTE_LIMIT", 16)
+    )
+      throw new AppError(
+        429,
+        "QUOTA_REACHED",
+        "AI planning is busy or its allowance has been reached. A basic itinerary is still available.",
+        true,
+      );
+    tx.set("usage", `llm_${day}`, { count: (daily?.count ?? 0) + 1, bucket: day });
+    tx.set("usage", "llm_rate", { starts: [...starts, now] });
+  });
+}
 
 export async function consumeQuota(
   key: string,

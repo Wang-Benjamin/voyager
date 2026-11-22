@@ -62,6 +62,9 @@ const limitSources = new Set([
   "openrouter_credits",
 ]);
 const providerNames = new Set([
+  "Baidu",
+  "Baidu Qianfan",
+  "Liquid",
   "Ant Digital",
   "Particle AI",
   "NVIDIA",

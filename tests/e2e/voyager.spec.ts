@@ -308,6 +308,62 @@ test("generation previews reset on repair, preserve inputs on failure, and can b
   await expect(preview).toHaveCount(0);
   await expect(page.getByLabel("Budget", { exact: true })).toHaveValue("450");
 });
+test("basic itineraries stay labelled after saving, reopening and guest sharing", async ({
+  page,
+  context,
+  browser,
+}) => {
+  await register(context);
+  await page.route("**/api/planner/generate", async (route) => {
+    const trip = makeDemoTrip(route.request().postDataJSON())!;
+    trip.generationMethod = "basic";
+    for (const day of trip.days)
+      for (const activity of day.activities) {
+        activity.cost = null;
+        activity.costStatus = "unknown";
+        activity.description = "";
+      }
+    await route.fulfill({
+      contentType: "application/x-ndjson",
+      body: JSON.stringify({ type: "result", itinerary: trip }) + "\n",
+    });
+  });
+  await sample(page);
+  const notice = page.getByRole("status").filter({ hasText: "Basic itinerary" });
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("Review costs");
+  await page.getByRole("button", { name: "Save trip", exact: true }).click();
+  await expect(page).toHaveURL(/\/trips\//);
+  await page.reload();
+  await expect(notice).toBeVisible();
+  const planId = new URL(page.url()).pathname.split("/").at(-1)!;
+  const plan = (await (await context.request.get(`/api/plans/${planId}`)).json()).plan;
+  expect(plan.generationMethod).toBe("basic");
+  const guest = await browser.newContext({ baseURL: "http://127.0.0.1:3100" });
+  try {
+    const response = await context.request.post(`/api/plans/${planId}/links`, { data: {} });
+    if (response.ok()) {
+      const { token } = await response.json();
+      const guestPage = await guest.newPage();
+      await guestPage.goto(`/share#${token}`);
+      await expect(
+        guestPage.getByRole("status").filter({ hasText: "Basic itinerary" }),
+      ).toBeVisible();
+    } else throw new Error(`Share creation failed: ${response.status()}`);
+  } finally {
+    await guest.close();
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(notice).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(
+    false,
+  );
+  expect(
+    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
+      .violations,
+  ).toEqual([]);
+  await page.screenshot({ path: "/tmp/voyager-basic-itinerary.png", fullPage: true });
+});
 test("manual activities can be added, moved between days, and removed", async ({ page }) => {
   await sample(page);
   await page.getByRole("button", { name: "Add activity", exact: true }).click();

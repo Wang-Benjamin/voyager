@@ -142,6 +142,7 @@ export const itinerarySchema = z
       }, "Invalid destination time zone."),
     days: z.array(daySchema).min(1).max(14),
     limitations: z.array(z.string().max(500)).max(20),
+    generationMethod: z.enum(["ai", "basic"]).optional(),
     schemaVersion: z.literal(1),
     revision: z.number().int().nonnegative(),
     createdAt: z.string(),

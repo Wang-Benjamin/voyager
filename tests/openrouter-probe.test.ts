@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { tripInputSchema } from "@/lib/domain/schema";
 import { probeBody, runProbe } from "../scripts/probe-openrouter.mjs";
 
 const request = vi.fn<typeof fetch>();
@@ -8,6 +9,185 @@ const env = {
 };
 beforeEach(() => {
   request.mockReset();
+});
+afterEach(() => vi.useRealTimers());
+
+const catalog = {
+  data: [
+    {
+      id: "test/fast:free",
+      pricing: { prompt: "0", completion: "0" },
+      supported_parameters: [
+        "structured_outputs",
+        "response_format",
+        "max_tokens",
+        "reasoning",
+        "temperature",
+      ],
+      reasoning: { mandatory: false },
+      top_provider: { max_completion_tokens: 8192 },
+    },
+  ],
+};
+const automaticEnv = { ...env, OPENROUTER_MODEL: "openrouter/free" };
+describe("realistic synthetic itinerary probe", () => {
+  it("requires --run and validates the requested trip length before any request", async () => {
+    expect(await runProbe(["--itinerary", "--days", "14"], {}, request)).toMatchObject({
+      dryRun: true,
+      requests: 0,
+      dayCount: 14,
+      batchCount: 5,
+      maximumInferenceRequests: 5,
+    });
+    await expect(
+      runProbe(["--itinerary", "--days", "15"], automaticEnv, request),
+    ).rejects.toThrow();
+    await expect(runProbe(["--days", "3"], automaticEnv, request)).rejects.toThrow("--itinerary");
+    await expect(runProbe(["--itinerary", "--check-key"], automaticEnv, request)).rejects.toThrow(
+      "separately",
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+  it.each([1, 3, 14])(
+    "tests a complete %s-day itinerary with application prompts, schema, policy, model capabilities and batch sizes",
+    async (days) => {
+      request.mockImplementation(async (url, options) => {
+        if (String(url).endsWith("/models")) {
+          expect(options?.headers).toBeUndefined();
+          return Response.json(catalog);
+        }
+        const body = JSON.parse(options!.body as string);
+        const prompt = JSON.parse(body.messages[1].content);
+        expect(tripInputSchema.safeParse(prompt.input).success).toBe(true);
+        expect(prompt.dates.length).toBeLessThanOrEqual(3);
+        expect(body.max_tokens).toBeLessThanOrEqual(8192);
+        expect(body.model).toBe("test/fast:free");
+        expect(body.reasoning).toEqual({ enabled: false, exclude: true });
+        expect(body.provider).toMatchObject({
+          data_collection: "deny",
+          max_price: { prompt: 0, completion: 0 },
+          zdr: false,
+          sort: "latency",
+        });
+        return Response.json({
+          model: body.model,
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  clarification: null,
+                  limitations: [],
+                  days: prompt.dates.map((date: string) => ({
+                    date,
+                    title: "Synthetic day",
+                    activities: [
+                      {
+                        candidateId: prompt.candidates[0].id,
+                        description: "A synthetic test stop.",
+                        startTime: "09:00",
+                        duration: 60,
+                        cost: null,
+                        costBasis: "person",
+                      },
+                    ],
+                  })),
+                }),
+              },
+            },
+          ],
+        });
+      });
+      const result = await runProbe(
+        ["--run", "--itinerary", "--days", String(days)],
+        automaticEnv,
+        request,
+      );
+      expect(result).toMatchObject({
+        outcome: "success",
+        completedDays: days,
+        requests: 1 + Math.ceil(days / 3),
+      });
+      expect(JSON.stringify(result)).not.toMatch(
+        /Sample museum|Synthetic diagnostic data|test-only-private-key/,
+      );
+    },
+  );
+  it("reports model-policy incompatibility without silently using a mandatory-reasoning model", async () => {
+    request.mockResolvedValue(
+      Response.json({ data: [{ ...catalog.data[0], reasoning: { mandatory: true } }] }),
+    );
+    expect(await runProbe(["--run", "--itinerary"], automaticEnv, request)).toMatchObject({
+      outcome: "no_suitable_models",
+      requests: 1,
+      completedDays: 0,
+    });
+    expect(request).toHaveBeenCalledOnce();
+  });
+  it("preserves timing and reasoning-presence metadata on timeouts without leaking reasoning text", async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    request.mockResolvedValueOnce(Response.json(catalog)).mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                'data: {"model":"test/fast:free","choices":[{"delta":{"reasoning":"secret internal reasoning"}}]}\n\n',
+              ),
+            );
+          },
+          cancel,
+        }),
+      ),
+    );
+    const result = runProbe(
+      ["--run", "--itinerary"],
+      { ...automaticEnv, LLM_FIRST_CONTENT_TIMEOUT_MS: "20" },
+      request,
+    );
+    await vi.advanceTimersByTimeAsync(21);
+    const value = await result;
+    expect(value).toMatchObject({
+      outcome: "timeout",
+      completedDays: 0,
+      attempts: [
+        expect.objectContaining({
+          timeoutPhase: "first_content",
+          firstByteMs: expect.any(Number),
+          firstFrameMs: expect.any(Number),
+          reasoningObserved: true,
+        }),
+      ],
+    });
+    expect(JSON.stringify(value)).not.toContain("secret internal reasoning");
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+  it("keeps privacy errors and opt-in redacted diagnostics visible instead of returning a basic plan as probe success", async () => {
+    request.mockResolvedValueOnce(Response.json(catalog)).mockResolvedValueOnce(
+      Response.json(
+        {
+          error: {
+            code: 404,
+            message: `No endpoints matching privacy policy ${env.OPENROUTER_API_KEY}`,
+          },
+        },
+        { status: 404 },
+      ),
+    );
+    const result = await runProbe(["--run", "--itinerary", "--show-error"], automaticEnv, request);
+    expect(result).toMatchObject({
+      outcome: "provider_error",
+      requests: 2,
+      attempts: [
+        expect.objectContaining({
+          status: 404,
+          reasons: expect.arrayContaining(["privacy_policy"]),
+          errorMessage: expect.stringContaining("[redacted]"),
+        }),
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain(env.OPENROUTER_API_KEY);
+  });
 });
 
 describe("operator OpenRouter probe", () => {
