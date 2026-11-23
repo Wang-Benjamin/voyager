@@ -17,6 +17,7 @@ import {
   accountFailureCode,
   accountFailureDetails,
 } from "./account-diagnostics";
+import { authModuleLoadDiagnostics } from "./module-load-diagnostics";
 import { usernameSchema, type Profile } from "../domain/schema";
 
 type Session = { uid: string; guest: boolean; exp: number };
@@ -88,7 +89,13 @@ export async function requestUser(request: NextRequest, requestId?: string): Pro
           "SESSION_EXPIRED",
           "Your session expired. Sign in again to continue; your current draft is still here.",
         );
-      accountUnavailable("verify_identity", phase, error, requestId);
+      const moduleLoad =
+        phase === "import_auth_sdk"
+          ? authModuleLoadDiagnostics(error, {
+              sensitiveValues: [authorization, authorization.slice(7)],
+            })
+          : undefined;
+      accountUnavailable("verify_identity", phase, error, requestId, moduleLoad);
     }
     try {
       return { uid, guest: false, profile: await repository().get<Profile>("users", uid) };
@@ -110,17 +117,20 @@ function accountUnavailable(
     "import_auth_sdk" | "initialize_admin" | "initialize_auth" | "verify_id_token" | "load_profile",
   error: unknown,
   requestId?: string,
+  moduleLoad?: ReturnType<typeof authModuleLoadDiagnostics>,
 ): never {
-  // Firebase messages can include tokens, credentials, and account details. Log codes only.
+  // Detailed text is restricted to redacted SDK-loading failures, before credential use.
   console.error(
     JSON.stringify({
       event: "account_service_failed",
+      diagnosticVersion: 2,
       stage,
       phase,
       requestId,
       runtime: process.version,
       ...accountFailureDetails(error),
       configuration: accountConfiguration(),
+      moduleLoad,
     }),
   );
   throw new AppError(
