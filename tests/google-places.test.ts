@@ -1,0 +1,143 @@
+import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
+import { retrievePlaces, resolvePlace } from "@/lib/server/places";
+import { defaultTripInput } from "@/lib/domain/demo";
+import { AppError } from "@/lib/server/errors";
+import { consumeQuota } from "@/lib/server/quotas";
+vi.mock("@/lib/server/quotas", () => ({ consumeQuota: vi.fn() }));
+const request = vi.fn<typeof fetch>();
+const fact = (id: string, name = id) => ({
+  id,
+  displayName: { text: name },
+  formattedAddress: "5 Beekman St, New York, NY 10038",
+  location: { latitude: 40.71, longitude: -74.0 },
+  businessStatus: "OPERATIONAL",
+  regularOpeningHours: {
+    periods: [{ open: { day: 1, hour: 17, minute: 30 }, close: { day: 1, hour: 22 } }],
+  },
+});
+beforeEach(() => {
+  vi.stubGlobal("fetch", request);
+  request.mockReset();
+  vi.stubEnv("APP_MODE", "connected");
+  vi.stubEnv("GOOGLE_MAPS_SERVER_API_KEY", "test-key");
+  vi.stubEnv("GEOAPIFY_API_KEY", "test-key");
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+function google() {
+  request.mockImplementation(async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.includes("geocode"))
+      return Response.json({
+        status: "OK",
+        results: [{ geometry: { location: { lat: 40.71, lng: -74 } } }],
+      });
+    if (parsed.pathname.includes("timezone"))
+      return Response.json({ status: "OK", timeZoneId: "America/New_York" });
+    return Response.json({
+      places: [
+        fact("temple", "Temple Court"),
+        fact("museum"),
+        fact("park"),
+        { ...fact("closed"), businessStatus: "CLOSED_PERMANENTLY" },
+      ],
+    });
+  });
+}
+describe("Google source identity", () => {
+  it("does not bypass the app spending quota through another service", async () => {
+    vi.mocked(consumeQuota).mockRejectedValueOnce(
+      new AppError(429, "QUOTA_REACHED", "Monthly limit reached."),
+    );
+    await expect(retrievePlaces(defaultTripInput())).rejects.toMatchObject({
+      code: "QUOTA_REACHED",
+    });
+    expect(request).not.toHaveBeenCalled();
+  });
+  it("uses Geoapify on a Google network failure for a manual lookup", async () => {
+    request.mockRejectedValueOnce(new TypeError("network unavailable")).mockResolvedValueOnce(
+      Response.json({
+        features: [
+          {
+            properties: {
+              place_id: "fallback",
+              name: "Fallback name",
+              lat: 40,
+              lon: -74,
+              formatted: "Fallback address",
+            },
+          },
+        ],
+      }),
+    );
+    expect(await resolvePlace("Original", "Address", "New York")).toMatchObject({
+      id: "fallback",
+      source: { provider: "geoapify" },
+    });
+  });
+  it("uses only Google, preserves canonical names and IDs, converts current hours and refetches on the next generation", async () => {
+    google();
+    const input = { ...defaultTripInput(), destination: "New York, NY, USA" };
+    const [a, b] = await Promise.all([retrievePlaces(input), retrievePlaces(input)]);
+    expect(b.cacheStatus).toBe("shared");
+    expect(a.timezone).toBe("America/New_York");
+    expect(a.candidates).toHaveLength(3);
+    expect(a.candidates[0]).toMatchObject({
+      name: "Temple Court",
+      id: "temple",
+      googlePlaceId: "temple",
+      source: { provider: "google" },
+      hours: [{ weekday: 1, opens: "17:30", closes: "22:00" }],
+    });
+    expect(
+      request.mock.calls.every(([url]) => new URL(String(url)).hostname.endsWith("googleapis.com")),
+    ).toBe(true);
+    const count = request.mock.calls.length;
+    await retrievePlaces(input);
+    expect(request.mock.calls.length).toBe(count * 2);
+    expect(consumeQuota).toHaveBeenCalledWith("google_timezone", 1000, "month");
+  });
+  it("uses Google's canonical identity when finding a manual activity", async () => {
+    google();
+    expect(await resolvePlace("Temple Room", "5 Beekman St", "New York")).toMatchObject({
+      name: "Temple Court",
+      googlePlaceId: "temple",
+      source: { provider: "google" },
+    });
+    expect(request).toHaveBeenCalledOnce();
+  });
+  it("does not fall back on configuration errors or no matches", async () => {
+    request.mockResolvedValueOnce(Response.json({ error: { code: 403 } }, { status: 403 }));
+    await expect(retrievePlaces(defaultTripInput())).rejects.toMatchObject({
+      code: "PROVIDER_SETUP",
+    });
+    request.mockResolvedValueOnce(Response.json({ status: "ZERO_RESULTS", results: [] }));
+    await expect(retrievePlaces(defaultTripInput())).rejects.toMatchObject({
+      code: "DESTINATION_UNKNOWN",
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it("falls back as a complete collection after a Google service outage", async () => {
+    request.mockImplementation(async (url) => {
+      const host = new URL(String(url)).hostname;
+      if (host.endsWith("googleapis.com"))
+        return Response.json({ error: { code: 503 } }, { status: 503 });
+      if (String(url).includes("geocode"))
+        return Response.json({
+          features: [
+            { properties: { lat: 40.7, lon: -74, timezone: { name: "America/New_York" } } },
+          ],
+        });
+      return Response.json({
+        features: ["one", "two", "three"].map((name) => ({
+          properties: { name, place_id: name, lat: 40.7, lon: -74 },
+        })),
+      });
+    });
+    const result = await retrievePlaces(defaultTripInput());
+    expect(result.candidates.every((place) => place.source.provider === "geoapify")).toBe(true);
+    expect(result.candidates.every((place) => !place.googlePlaceId)).toBe(true);
+  });
+});

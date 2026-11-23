@@ -4,6 +4,18 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { isDemo, required } from "./config";
 import { AppError } from "./errors";
+import { googleReferences } from "../domain/place-storage";
+import type { Itinerary } from "../domain/schema";
+
+function persistentValue(collection: string, value: unknown) {
+  return collection === "plans" &&
+    value &&
+    typeof value === "object" &&
+    "days" in value &&
+    Array.isArray(value.days)
+    ? googleReferences(value as Itinerary)
+    : value;
+}
 
 type Document = Record<string, unknown>;
 type Database = Record<string, Record<string, Document>>;
@@ -84,7 +96,9 @@ export class FileRepository implements Repository {
           checkKey(collection);
           checkKey(id);
           database[collection] ??= {};
-          database[collection][id] = structuredClone(value as Document);
+          database[collection][id] = structuredClone(
+            persistentValue(collection, value) as Document,
+          );
         },
         delete(collection, id) {
           checkKey(collection);
@@ -151,7 +165,12 @@ class FirestoreRepository implements Repository {
         set(collection, id, data) {
           checkKey(collection);
           checkKey(id);
-          changes.push(() => native.set(db.collection(collection).doc(id), data as Document));
+          changes.push(() =>
+            native.set(
+              db.collection(collection).doc(id),
+              persistentValue(collection, data) as Document,
+            ),
+          );
         },
         delete(collection, id) {
           checkKey(collection);

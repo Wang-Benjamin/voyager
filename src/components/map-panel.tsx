@@ -266,7 +266,13 @@ export function MapPanel({
       </div>
       {route?.message && route.legs.length ? <p className="map-footnote">{route.message}</p> : null}
       {session.mode === "connected" ? (
-        <p className="map-footnote">Place data: Geoapify / OpenStreetMap. Routes: Google Maps.</p>
+        <p className="map-footnote">
+          {activities.some((activity) =>
+            activity.sources.some((source) => source.provider === "geoapify"),
+          )
+            ? "Place data: Geoapify / OpenStreetMap (Google temporarily unavailable). Routes: Google Maps."
+            : "Places and routes: Google Maps."}
+        </p>
       ) : null}
     </aside>
   );

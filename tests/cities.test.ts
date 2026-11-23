@@ -7,44 +7,51 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
   vi.stubEnv("APP_MODE", "connected");
+  vi.stubEnv("GOOGLE_MAPS_SERVER_API_KEY", "test-placeholder-only");
   vi.stubEnv("GEOAPIFY_API_KEY", "test-placeholder-only");
 });
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
-describe("city autocomplete", () => {
-  it("deduplicates concurrent searches, requests cities only, and caches successful suggestions", async () => {
+describe("Google-first city autocomplete", () => {
+  it("coalesces concurrent city searches without keeping a stale Google result cache", async () => {
     fetchMock.mockImplementation(async () =>
       Response.json({
-        features: [
-          {
-            properties: {
-              place_id: "chicago",
-              city: "Chicago",
-              state: "Illinois",
-              country: "United States",
-            },
-          },
+        suggestions: [
+          { placePrediction: { placeId: "chicago", text: { text: "Chicago, IL, USA" } } },
         ],
       }),
     );
     const [a, b] = await Promise.all([suggestCities("Chic"), suggestCities("Chic")]);
     expect(a).toEqual(b);
-    expect(a[0].label).toBe("Chicago, Illinois, United States");
+    expect(a[0]).toEqual({ id: "chicago", label: "Chicago, IL, USA", provider: "google" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const url = new URL(fetchMock.mock.calls[0][0] as string);
-    expect(url.pathname).toBe("/v1/geocode/autocomplete");
-    expect(url.searchParams.get("type")).toBe("city");
-    expect(url.searchParams.get("format")).toBe("geojson");
-    expect(consumeQuota).toHaveBeenCalledWith("geoapify", 2000);
-    await suggestCities("chic");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
+    expect(body.includedPrimaryTypes).toEqual(["(cities)"]);
+    expect(consumeQuota).toHaveBeenCalledWith("google_autocomplete", 1000, "month");
+    await suggestCities("Chic");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
-  it("does not cache malformed provider results", async () => {
-    fetchMock.mockImplementation(async () => Response.json({ results: [] }));
-    await expect(suggestCities("Malformed")).rejects.toMatchObject({ code: "CITY_RESPONSE" });
-    await expect(suggestCities("Malformed")).rejects.toMatchObject({ code: "CITY_RESPONSE" });
+  it("uses Geoapify on a temporary Google error and tries Google again on the next search", async () => {
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ error: { code: 503 } }, { status: 503 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          features: [{ properties: { place_id: "paris", city: "Paris", country: "France" } }],
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ suggestions: [] }));
+    expect((await suggestCities("Pari"))[0].provider).toBe("geoapify");
+    expect(await suggestCities("Pari")).toEqual([]);
+    expect(String(fetchMock.mock.calls[1][0])).toContain("api.geoapify.com");
+    expect(String(fetchMock.mock.calls[2][0])).toContain("places.googleapis.com");
+  });
+  it("does not hide Google setup errors or substitute Geoapify for an empty result", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ suggestions: [] }));
+    expect(await suggestCities("Empty")).toEqual([]);
+    fetchMock.mockResolvedValueOnce(Response.json({ error: { code: 403 } }, { status: 403 }));
+    await expect(suggestCities("Denied")).rejects.toMatchObject({ code: "PROVIDER_SETUP" });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
   it("makes no service requests in demo mode", async () => {

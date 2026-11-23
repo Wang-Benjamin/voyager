@@ -21,20 +21,22 @@ export function SharedTrip() {
     let active = true;
     let inFlight = false;
     const controller = new AbortController();
+    let knownRevision: number | undefined;
     async function refresh() {
       if (inFlight || document.hidden) return;
       inFlight = true;
       try {
-        const result = await api<{ itinerary: Itinerary }>("shares/read", {
+        const result = await api<{ itinerary?: Itinerary }>("shares/read", {
           method: "POST",
-          body: { token },
+          body: { token, ...(knownRevision === undefined ? {} : { knownRevision }) },
           signal: controller.signal,
         });
         if (active) {
-          setTrip((previous) =>
-            previous?.revision === result.itinerary.revision ? previous : result.itinerary,
-          );
-          document.title = `${result.itinerary.title} · Shared trip · Voyager`;
+          if (!result.itinerary) return;
+          const itinerary = result.itinerary;
+          knownRevision = itinerary.revision;
+          setTrip((previous) => (previous?.revision === itinerary.revision ? previous : itinerary));
+          document.title = `${itinerary.title} · Shared trip · Voyager`;
           setError("");
         }
       } catch (error) {
@@ -47,7 +49,9 @@ export function SharedTrip() {
         if (active) setLoading(false);
       }
     }
-    void refresh();
+    queueMicrotask(() => {
+      if (active) void refresh();
+    });
     const timer = setInterval(() => void refresh(), 15000);
     const focus = () => void refresh();
     document.addEventListener("visibilitychange", focus);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defaultTripInput, demoCandidates } from "@/lib/domain/demo";
 import { activityCategories, tripDates } from "@/lib/domain/schema";
-import { DayPreviewParser, prepareModelInput } from "@/lib/server/model-input";
+import { DayPreviewParser, prepareModelInput, planningMessages } from "@/lib/server/model-input";
 
 describe("compact generation input", () => {
   it("balances a bounded shortlist across interests and scales the output budget to trip length", () => {
@@ -48,3 +48,63 @@ describe("compact generation input", () => {
     expect(days).toEqual([day]);
   });
 });
+
+describe("prompt privacy boundary", () => {
+  it("excludes account fields, redacts emails and known usernames, and omits Google facts", () => {
+    const input = {
+      ...defaultTripInput(),
+      email: "account@example.com",
+      username: "privateAccount",
+      password: "AccountPassword!",
+      notes: "Contact me@example.com; privateAccount; password=Secret123",
+    };
+    const source = demoCandidates("Lisbon")!.candidates[0];
+    const candidate = {
+      ...source,
+      name: "Google Canonical Name",
+      address: "Google Address",
+      googlePlaceId: "google-place-id",
+      source: { ...source.source, provider: "google" as const },
+    };
+    const prepared = prepareModelInput(input, [candidate], [input.startDate]);
+    expect(prepared.candidates).toEqual([{ id: "p1", category: candidate.category }]);
+    const text = JSON.stringify(
+      planningMessages(
+        input,
+        [input.startDate],
+        prepared.candidates,
+        [],
+        {
+          trip: makePrivacyTrip(input),
+          feedback: "username=privateAccount contact account@example.com",
+        },
+        ["privateAccount", "account@example.com"],
+      ),
+    );
+    for (const secret of [
+      "account@example.com",
+      "me@example.com",
+      "privateAccount",
+      "AccountPassword!",
+      "Secret123",
+      "Google Canonical Name",
+      "Google Address",
+      "google-place-id",
+    ])
+      expect(text).not.toContain(secret);
+  });
+});
+function makePrivacyTrip(input: ReturnType<typeof defaultTripInput>) {
+  return {
+    id: "test",
+    title: "privateAccount",
+    input,
+    timezone: "UTC",
+    days: [{ id: "day", date: input.startDate, title: "Day", activities: [] }],
+    limitations: [],
+    schemaVersion: 1 as const,
+    revision: 0,
+    createdAt: "",
+    updatedAt: "",
+  };
+}

@@ -14,6 +14,8 @@ function providerLabel(url: string) {
         return "openrouter";
       case "api.geoapify.com":
         return "geoapify";
+      case "maps.googleapis.com":
+        return "google_maps";
       case "places.googleapis.com":
         return "google_places";
       case "routes.googleapis.com":

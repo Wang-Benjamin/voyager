@@ -5,7 +5,7 @@ import { Clock3, MapPin, ExternalLink, Star, Pencil } from "lucide-react";
 import { type Activity, type Itinerary } from "@/lib/domain/schema";
 import { activityCost, durationLabel, money } from "@/lib/domain/itinerary";
 import { type PlaceDetails } from "@/lib/server/google";
-import { api, readableError } from "@/lib/client/api";
+import { api, ApiError, readableError } from "@/lib/client/api";
 import { Modal, Button, ErrorNotice, Spinner } from "./ui";
 
 export function ActivityDetails({
@@ -24,29 +24,37 @@ export function ActivityDetails({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [canRetry, setCanRetry] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
     setLoading(true);
     setError("");
-    void api<PlaceDetails>("places/details", {
-      method: "POST",
-      body: {
-        activity: { ...activity, googlePlaceId: details?.placeId ?? activity.googlePlaceId },
-        reviews,
-      },
-      signal: controller.signal,
-      timeout: 30000,
-    })
-      .then((result) => {
-        if (active) setDetails(result);
+    setCanRetry(false);
+    queueMicrotask(() => {
+      if (!active) return;
+      void api<PlaceDetails>("places/details", {
+        method: "POST",
+        body: {
+          activity: { ...activity, googlePlaceId: details?.placeId ?? activity.googlePlaceId },
+          reviews,
+        },
+        signal: controller.signal,
+        timeout: 30000,
       })
-      .catch((error) => {
-        if (active) setError(readableError(error));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+        .then((result) => {
+          if (active) setDetails(result);
+        })
+        .catch((error) => {
+          if (active) {
+            setError(readableError(error));
+            setCanRetry(!(error instanceof ApiError) || error.retryable);
+          }
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    });
     return () => {
       active = false;
       controller.abort();
@@ -57,7 +65,7 @@ export function ActivityDetails({
   return (
     <Modal title={activity.name} onClose={onClose}>
       <div className="activity-detail-body">
-        <p>{activity.description}</p>
+        {activity.description ? <p>{activity.description}</p> : null}
         <div className="detail-facts">
           <span>
             <Clock3 size={17} />
@@ -102,8 +110,8 @@ export function ActivityDetails({
           {error ? (
             <ErrorNotice
               message={error}
-              action="Try again"
-              onAction={() => setRetry((value) => value + 1)}
+              action={canRetry ? "Try again" : undefined}
+              onAction={canRetry ? () => setRetry((value) => value + 1) : undefined}
             />
           ) : null}
           {details ? (
@@ -130,7 +138,7 @@ export function ActivityDetails({
               <div className="source-links">
                 {details.mapsUrl ? (
                   <a href={details.mapsUrl} target="_blank" rel="noopener noreferrer">
-                    Open in Google Maps
+                    {details.placeId ? "Open in Google Maps" : "Search Google Maps"}
                     <ExternalLink size={13} />
                   </a>
                 ) : null}

@@ -40,12 +40,14 @@ import {
 import { retryRateLimit } from "./rate-limit-retry";
 import { planningModels, coolDownModel } from "./planning-models";
 import { basicPlan } from "./basic-planner";
+import { fitPlaceSchedule } from "./place-schedule";
 
 type GenerationOptions = {
   onProgress?: (stage: PlanningStage) => void;
   onPreview?: (days: PlanningPreview[]) => void;
   signal?: AbortSignal;
   requestId?: string;
+  privateValues?: string[];
 };
 class InvalidModelOutput extends Error {}
 type Completion = { choices?: { message?: { content?: string | null } }[]; model?: string };
@@ -194,6 +196,7 @@ async function askModel(
         names: day.activities.map((item) => candidateNames.get(item.candidateId)!),
       })),
       context,
+      options.privateValues,
     );
     for (let attempt = 0; attempt < 2; attempt++) {
       if (signal.aborted && signal.reason?.name === "TimeoutError") throw timeoutError();
@@ -432,34 +435,53 @@ function hydrate(
   candidates: PlaceCandidate[],
   input: TripInput,
   existing?: Itinerary,
-) {
+  allowScheduleFallback = true,
+): Itinerary["days"] {
   const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
-  return output.days.map((day) => ({
+  const days = output.days.map((day) => ({
     id: existing?.days.find((old) => old.date === day.date)?.id ?? crypto.randomUUID(),
     date: day.date,
     title: day.title,
-    activities: day.activities.map((item) => {
-      const candidate = byId.get(item.candidateId)!;
-      return {
-        id: crypto.randomUUID(),
-        name: candidate.name,
-        description: item.description,
-        category: candidate.category,
-        startTime: item.startTime,
-        duration: item.duration,
-        cost: item.cost,
-        costBasis: item.costBasis,
-        costStatus: item.cost === null ? "unknown" : "estimated",
-        address: candidate.address,
-        location: candidate.location,
-        placeId: candidate.id,
-        googlePlaceId: null,
-        openingHours: candidate.openingHours,
-        hours: candidate.hours,
-        sources: [candidate.source],
-      } satisfies Activity;
-    }),
+    activities: fitPlaceSchedule(
+      day.activities.map((item) => {
+        const candidate = byId.get(item.candidateId)!;
+        return {
+          id: crypto.randomUUID(),
+          name: candidate.name,
+          description: item.description,
+          category: candidate.category,
+          startTime: item.startTime,
+          duration: item.duration,
+          cost: candidate.source.provider === "google" ? null : item.cost,
+          costBasis: item.costBasis,
+          costStatus:
+            item.cost === null || candidate.source.provider === "google" ? "unknown" : "estimated",
+          address: candidate.address,
+          location: candidate.location,
+          placeId: candidate.id,
+          googlePlaceId: candidate.googlePlaceId ?? null,
+          openingHours: candidate.openingHours,
+          hours: candidate.hours,
+          sources: [candidate.source],
+        } satisfies Activity;
+      }),
+      day.date,
+      input,
+    ),
   }));
+  if (allowScheduleFallback && days.some((day) => !day.activities.length)) {
+    const replacements = hydrate(basicPlan(input, candidates), candidates, input, existing, false);
+    return days.map((day) =>
+      day.activities.length
+        ? day
+        : {
+            ...day,
+            activities:
+              replacements.find((replacement) => replacement.date === day.date)?.activities ?? [],
+          },
+    );
+  }
+  return days;
 }
 async function buildTrip(input: TripInput, options: GenerationOptions = {}): Promise<Itinerary> {
   options.onProgress?.("finding_places");

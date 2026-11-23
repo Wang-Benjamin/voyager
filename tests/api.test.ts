@@ -135,6 +135,15 @@ describe("authenticated plan boundaries", () => {
     plan = (await first.json()).plan;
     const second = await request("plans", "POST", payload, owner);
     expect((await second.json()).plan.id).toBe(plan.id);
+    expect(
+      await (
+        await request(`plans/${plan.id}?knownRevision=${plan.revision}`, "GET", undefined, owner)
+      ).json(),
+    ).toEqual({ unchanged: true });
+    expect(
+      (await request(`plans/${plan.id}?knownRevision=${plan.revision}`, "GET", undefined, viewer))
+        .status,
+    ).toBe(404);
     expect((await request(`plans/${plan.id}`, "GET", undefined, viewer)).status).toBe(404);
   });
   it("grants roles while preventing viewers from writing or editors from sharing", async () => {

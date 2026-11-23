@@ -64,6 +64,8 @@ Generation may offer a complete `generationMethod: basic` itinerary when AI plan
 
 Saved edits are pessimistic with a locally retained draft. Every commit has an idempotency key and expected revision. On conflict, retain local work and offer loading the newest saved version; no silent overwrite. Abort stale map/detail requests. Shared pages poll only while visible; authenticated connected mode uses Firestore listeners. Local edits are never replaced by incoming snapshots while a save or recovery is pending. Authorization failure stops mutation and prompts reauthentication. All requests have bounded timeouts.
 
+Place enrichment distinguishes an unverified Google identity from a service failure. An unmatched place keeps its original source facts and offers Search Google Maps without a red alert or repeated lookup action. Never borrow a nearby venue's ratings to fill the gap. Details errors offer Try again only when retryable; cancelled development-effect replays do not dispatch duplicate lookups. Blank activity descriptions have no filler copy.
+
 ## Validation
 
 Zod owns domain validation; React Hook Form adapts fields. Validate on submit, preserve values, focus the first error, and map server errors to fields. Use noValidate and disable duplicate submits. Do not persist passwords, tokens, share capabilities, or raw provider data in browser storage. Firebase SDK owns Firebase auth persistence.
@@ -75,3 +77,7 @@ Viewer routes omit editing controls and show view-only state. Owners alone see s
 ## Verification
 
 Run typecheck, lint, unit/API tests, production build, E2E, and the premium static audit. Compare planner, itinerary, account, and sharing UI at desktop and narrow widths. E2E covers CRUD, review/cancel, permission denial, revocation, and concurrency. Live services stay disconnected during implementation.
+
+## Google-first place data (2026-11-22)
+
+City suggestions and sourced stops identify Google Maps when Google supplied them. Geoapify attribution appears only on outage-fallback facts. Manual Find location applies the returned canonical name, address and Place ID together. Draft/recovery persistence stores Google references instead of Google facts; restored drafts show the existing spinner while fetching current details. Failed refreshes retain editable schedules and IDs with an explicit limitation. Collaboration metadata is never rendered as place text; unchanged revisions avoid redundant place requests. Source identity, Google storage constraints and the approved project AI policy are defined in docs/architecture.md and docs/setup.md.

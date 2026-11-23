@@ -38,6 +38,7 @@ import { consumeQuota, ipKey } from "@/lib/server/quotas";
 import { planningInputSchema, todayInZone } from "@/lib/domain/planning";
 import { suggestCities } from "@/lib/server/cities";
 import { generationResponse } from "@/lib/server/generation-response";
+import { refreshGooglePlaces } from "@/lib/server/place-refresh";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -218,9 +219,18 @@ async function dispatch(
         10,
       );
     return request.headers.get("Accept")?.includes("application/x-ndjson")
-      ? generationResponse(input, requestId, request.signal)
+      ? generationResponse(
+          input,
+          requestId,
+          request.signal,
+          user.profile ? [user.profile.username, user.profile.email] : [],
+        )
       : Response.json({
-          itinerary: await generateTrip(input, { signal: request.signal, requestId }),
+          itinerary: await generateTrip(input, {
+            signal: request.signal,
+            requestId,
+            privateValues: user.profile ? [user.profile.username, user.profile.email] : [],
+          }),
         });
   }
   if (method === "POST" && route === "planner/revise") {
@@ -253,6 +263,7 @@ async function dispatch(
       await reviseTrip(input.itinerary, input.dayIds, input.feedback, {
         signal: request.signal,
         requestId,
+        privateValues: user.profile ? [user.profile.username, user.profile.email] : [],
       }),
     );
   }
@@ -273,26 +284,29 @@ async function dispatch(
     requireProfile(user);
     await consumeQuota(`save_${user.uid}`, 20, "minute");
     return Response.json(
-      { plan: await createPlan(input.itinerary, user, input.mutationId) },
+      {
+        plan: await refreshGooglePlaces(await createPlan(input.itinerary, user, input.mutationId)),
+      },
       { status: 201 },
     );
   }
   if (path[0] === "plans" && path[1]) {
     const planId = id.parse(path[1]);
-    if (path.length === 2 && method === "GET")
-      return Response.json({ plan: await readPlan(planId, user) });
+    if (path.length === 2 && method === "GET") {
+      const plan = await readPlan(planId, user);
+      const known = request.nextUrl.searchParams.get("knownRevision");
+      if (known !== null && z.coerce.number().int().nonnegative().parse(known) === plan.revision)
+        return Response.json({ unchanged: true });
+      return Response.json({ plan: await refreshGooglePlaces(plan) });
+    }
     if (path.length === 2 && method === "PATCH") {
       const input = mutation
         .extend({ itinerary: itinerarySchema })
         .strict()
         .parse(await body(request));
       return Response.json({
-        plan: await updatePlan(
-          planId,
-          input.itinerary,
-          user,
-          input.expectedRevision,
-          input.mutationId,
+        plan: await refreshGooglePlaces(
+          await updatePlan(planId, input.itinerary, user, input.expectedRevision, input.mutationId),
         ),
       });
     }
@@ -323,14 +337,16 @@ async function dispatch(
         })
         .parse(await body(request));
       return Response.json({
-        plan: await updateAccess(
-          planId,
-          user,
-          input.expectedRevision,
-          input.mutationId,
-          input.username,
-          input.role,
-          input.memberId,
+        plan: await refreshGooglePlaces(
+          await updateAccess(
+            planId,
+            user,
+            input.expectedRevision,
+            input.mutationId,
+            input.username,
+            input.role,
+            input.memberId,
+          ),
         ),
       });
     }
@@ -384,12 +400,24 @@ async function dispatch(
   }
   if (route === "shares/read" && method === "POST") {
     const input = z
-      .object({ token: z.string().regex(/^[a-zA-Z0-9_-]{43}$/) })
+      .object({
+        token: z.string().regex(/^[a-zA-Z0-9_-]{43}$/),
+        knownRevision: z.number().int().nonnegative().optional(),
+      })
       .strict()
       .parse(await body(request));
     await consumeQuota(`shared_${user.uid}`, 30, "minute");
     const plan = await sharedPlan(input.token);
-    return Response.json({ itinerary: publicItinerary(plan) });
+    if (input.knownRevision === plan.revision) return Response.json({ unchanged: true });
+    return Response.json({ itinerary: publicItinerary(await refreshGooglePlaces(plan)) });
+  }
+  if (route === "places/refresh" && method === "POST") {
+    const input = z
+      .object({ itinerary: itinerarySchema })
+      .strict()
+      .parse(await body(request));
+    await consumeQuota(`refresh_${user.uid}`, 10, "minute");
+    return Response.json({ itinerary: await refreshGooglePlaces(input.itinerary) });
   }
   if (route === "places/details" && method === "POST") {
     const input = z

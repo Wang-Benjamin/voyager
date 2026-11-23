@@ -64,7 +64,7 @@ describe("realistic synthetic itinerary probe", () => {
         expect(body.model).toBe("test/fast:free");
         expect(body.reasoning).toEqual({ enabled: false, exclude: true });
         expect(body.provider).toMatchObject({
-          data_collection: "deny",
+          data_collection: "allow",
           max_price: { prompt: 0, completion: 0 },
           zdr: false,
           sort: "latency",
@@ -296,19 +296,19 @@ describe("operator OpenRouter probe", () => {
     expect(body.provider).toMatchObject({
       require_parameters: true,
       zdr: false,
-      data_collection: "deny",
+      data_collection: "allow",
       max_price: { prompt: 0, completion: 0 },
     });
     expect(body.response_format.type).toBe("json_schema");
     expect(request.mock.calls[0][1]!.redirect).toBe("error");
   });
   it.each(["false", "true"])(
-    "uses the same ZDR setting as the app (%s) while denying data collection",
+    "uses the same ZDR setting as the app (%s) with project collection settings",
     async (value) => {
       const configured = { ...env, OPENROUTER_REQUIRE_ZDR: value };
       const dryRun = await runProbe([], configured, request);
       expect(dryRun).toHaveProperty("provider.zdr", value === "true");
-      expect(dryRun).toHaveProperty("provider.data_collection", "deny");
+      expect(dryRun).toHaveProperty("provider.data_collection", "allow");
       expect(request).not.toHaveBeenCalled();
       request.mockResolvedValue(Response.json({ error: { code: 429 } }, { status: 429 }));
       const result = await runProbe(["--run"], configured, request);
@@ -320,7 +320,7 @@ describe("operator OpenRouter probe", () => {
   it("defaults to automatic free selection without ZDR and rejects invalid privacy configuration before fetching", async () => {
     expect(await runProbe([], {}, request)).toMatchObject({
       requestedModel: "openrouter/free",
-      provider: { zdr: false, data_collection: "deny" },
+      provider: { zdr: false, data_collection: "allow" },
       requests: 0,
     });
     await expect(

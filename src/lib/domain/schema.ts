@@ -78,7 +78,7 @@ export const tripInputSchema = z
   });
 
 export const sourceSchema = z.object({
-  provider: z.enum(["geoapify", "user", "demo"]),
+  provider: z.enum(["google", "geoapify", "user", "demo"]),
   id: z.string().max(300),
   url: z
     .string()
@@ -195,6 +195,7 @@ export type PlanSummary = Pick<Itinerary, "id" | "title" | "input" | "updatedAt"
 };
 export type PlaceCandidate = {
   id: string;
+  googlePlaceId?: string;
   name: string;
   category: Activity["category"];
   address: string;

@@ -11,10 +11,19 @@ export default function Page() {
       </p>
       <h2>Travel services</h2>
       <p>
-        In connected mode, itinerary generation sends travel preferences and place facts to the
-        configured AI provider through OpenRouter. Account passwords, email addresses, and usernames
-        are not included in generation prompts. Geoapify receives place searches. Google Maps
-        receives map, place, and route requests, which may include location coordinates.
+        In connected mode, itinerary generation sends travel preferences, including dietary and
+        accessibility requests and notes, to an AI provider through OpenRouter. This project allows
+        providers that may retain prompts and responses or use them for training under their own
+        policies. Account passwords, email addresses, and usernames are not added to prompts.
+        Recognized email addresses and account identifiers are removed from travel text before it is
+        sent. Do not enter passwords or other secrets in trip notes.
+      </p>
+      <p>
+        Google Maps provides city suggestions, places, current details, maps, time zones, and
+        routes. These requests include search text and may include location coordinates. Geoapify
+        receives searches only when Google temporarily fails to respond successfully. Google place
+        names, addresses, hours, and coordinates are not sent to AI providers. Saved Google stops
+        retain Place IDs; their place details are fetched again when a trip is reopened.
       </p>
       <p>The local demo uses sample data and does not contact these travel services.</p>
       <h2>Sharing</h2>

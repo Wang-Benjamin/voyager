@@ -87,28 +87,50 @@ function external(value: string | undefined) {
     return null;
   }
 }
+function withoutGoogleListing(
+  activity: Activity,
+  message: string,
+  mapsUrl: string | null = null,
+): PlaceDetails {
+  return {
+    placeId: null,
+    name: activity.name,
+    rating: null,
+    ratingCount: null,
+    hours: [],
+    priceLevel: null,
+    website: null,
+    mapsUrl,
+    reviews: [],
+    message,
+  };
+}
+function searchMaps(activity: Activity) {
+  const url = new URL("https://www.google.com/maps/search/");
+  const address = activity.address.trim();
+  const includesName =
+    address.split(",")[0].trim().toLocaleLowerCase("en-US") ===
+    activity.name.trim().toLocaleLowerCase("en-US");
+  url.searchParams.set("api", "1");
+  url.searchParams.set(
+    "query",
+    includesName ? address : [activity.name, address].filter(Boolean).join(", "),
+  );
+  return url.toString();
+}
 export async function googleDetails(activity: Activity, reviews: boolean): Promise<PlaceDetails> {
   if (isDemo())
-    return {
-      placeId: null,
-      name: activity.name,
-      rating: null,
-      ratingCount: null,
-      hours: [],
-      priceLevel: null,
-      website: null,
-      mapsUrl: null,
-      reviews: [],
-      message:
-        "Ratings, reviews, and current hours will appear when travel services are connected.",
-    };
+    return withoutGoogleListing(
+      activity,
+      "Ratings, reviews, and current hours will appear when travel services are connected.",
+    );
   let placeId = activity.googlePlaceId;
   const headers = {
     "X-Goog-Api-Key": required("GOOGLE_MAPS_SERVER_API_KEY"),
     "Content-Type": "application/json",
   };
   if (!placeId) {
-    await consumeQuota("google_search", limit("GOOGLE_PLACES_SEARCH_MONTHLY_LIMIT", 3500), "month");
+    await consumeQuota("google_search", limit("GOOGLE_PLACES_SEARCH_MONTHLY_LIMIT", 700), "month");
     const result = googleData(
       z.object({ places: z.array(googlePlaceSchema).max(3).optional() }),
       await providerJson<unknown>("https://places.googleapis.com/v1/places:searchText", {
@@ -136,6 +158,8 @@ export async function googleDetails(activity: Activity, reviews: boolean): Promi
         .replace(/\p{M}/gu, "")
         .toLocaleLowerCase("en-US")
         .replace(/[^\p{L}\p{N}]/gu, "");
+    let nameMatchCount = 0;
+    let nearbyCount = 0;
     const candidate = result.places?.find((place) => {
       if (!place.id || !place.displayName?.text) return false;
       const a = normalized(place.displayName.text);
@@ -148,14 +172,25 @@ export async function googleDetails(activity: Activity, reviews: boolean): Promi
             lat: place.location.latitude,
             lng: place.location.longitude,
           }) < 600);
+      if (nameMatches) nameMatchCount++;
+      if (near) nearbyCount++;
       return nameMatches && near;
     });
-    if (!candidate?.id)
-      throw new AppError(
-        404,
-        "PLACE_UNMATCHED",
-        "We couldn't confidently match this activity to a Google listing. Verify its name or search for it on Google Maps.",
+    if (!candidate?.id) {
+      console.info(
+        JSON.stringify({
+          event: "google_place_unmatched",
+          candidateCount: result.places?.length ?? 0,
+          nameMatchCount,
+          nearbyCount,
+        }),
       );
+      return withoutGoogleListing(
+        activity,
+        "We couldn't verify a matching Google listing. Search Google Maps to check this place.",
+        searchMaps(activity),
+      );
+    }
     placeId = candidate.id;
   }
   if (!/^[a-zA-Z0-9_-]{1,300}$/.test(placeId))

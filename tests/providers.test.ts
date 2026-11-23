@@ -102,6 +102,34 @@ async function reviseStrict(input = defaultTripInput()) {
   return result.proposal;
 }
 describe("bounded LLM inference", () => {
+  it("replaces an AI day with usable sourced stops when known Google hours make every chosen stop unavailable", async () => {
+    const original = demoCandidates("Lisbon")!;
+    const candidates = original.candidates.map((candidate, index) => ({
+      ...candidate,
+      googlePlaceId: `google-${index}`,
+      source: { ...candidate.source, provider: "google" as const },
+      hours: index === 0 ? [] : null,
+    }));
+    vi.mocked(retrievePlaces).mockResolvedValue({
+      ...original,
+      candidates,
+      center: candidates[0].location!,
+    });
+    fetchMock.mockResolvedValue(response(validOutput()));
+    const result = await generateTrip(defaultTripInput());
+    expect(result.days.every((day) => day.activities.length > 0)).toBe(true);
+    expect(
+      result.days
+        .flatMap((day) => day.activities)
+        .every((activity) => activity.placeId !== candidates[0].id),
+    ).toBe(true);
+    expect(
+      result.days
+        .flatMap((day) => day.activities)
+        .every((activity) => activity.googlePlaceId && activity.cost === null),
+    ).toBe(true);
+  });
+
   it("switches models after one unsuccessful schema repair and bounds repeated invalid outputs", async () => {
     vi.mocked(planningModels).mockResolvedValue([
       { id: "test/invalid:free", maxTokens: 8192 },
@@ -194,7 +222,7 @@ describe("bounded LLM inference", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     for (const [, options] of fetchMock.mock.calls)
       expect(JSON.parse(options!.body as string).provider).toMatchObject({
-        data_collection: "deny",
+        data_collection: "allow",
         zdr: false,
         max_price: { prompt: 0, completion: 0 },
       });
@@ -456,7 +484,7 @@ describe("bounded LLM inference", () => {
       expect(prompts[1].previousStops.map((day: { date: string }) => day.date)).toEqual(
         dates.slice(0, 3),
       );
-      expect(prompts[1].previousStops[0].names[0]).toBe(result.days[0].activities[0].name);
+      expect(prompts[1].previousStops[0].count).toBe(result.days[0].activities.length);
       for (const preview of previews)
         expect(preview.map((day) => day.date)).toEqual(dates.slice(0, preview.length));
       expect(previews.at(-1)).toHaveLength(14);
@@ -524,7 +552,7 @@ describe("bounded LLM inference", () => {
     expect(body.reasoning).toEqual({ exclude: true, enabled: false });
     expect(body.max_tokens).toBeLessThanOrEqual(8192);
     expect(body.provider).toMatchObject({
-      data_collection: "deny",
+      data_collection: "allow",
       zdr: false,
       max_price: { prompt: 0, completion: 0 },
     });
@@ -568,7 +596,7 @@ describe("bounded LLM inference", () => {
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
-  it("uses automatic free selection and reports account privacy rejections without weakening data collection", async () => {
+  it("uses automatic free selection and reports account privacy rejections while retaining the configured collection policy", async () => {
     vi.stubEnv("LLM_MAX_429_RETRIES", "2");
     fetchMock.mockResolvedValue(
       Response.json(
@@ -590,14 +618,14 @@ describe("bounded LLM inference", () => {
     expect(input.model).toBe("test/fast:free");
     expect(input.provider).toMatchObject({
       zdr: false,
-      data_collection: "deny",
+      data_collection: "allow",
       require_parameters: true,
       max_price: { prompt: 0, completion: 0 },
     });
     const logs = vi.mocked(console.info).mock.calls.map(([value]) => JSON.parse(value));
     expect(logs.some((log) => log.event === "llm_retry_scheduled")).toBe(false);
   });
-  it("keeps free pricing, schema support, and data-collection restrictions with custom fallbacks", async () => {
+  it("keeps free pricing, schema support, and configured data-collection preferences with custom fallbacks", async () => {
     vi.stubEnv("OPENROUTER_FALLBACK_MODELS", "test-provider/test-model:free");
     fetchMock.mockResolvedValue(response(validOutput()));
     const result = await generateTrip(defaultTripInput());
@@ -609,7 +637,7 @@ describe("bounded LLM inference", () => {
     expect(input.provider).toMatchObject({
       require_parameters: true,
       allow_fallbacks: true,
-      data_collection: "deny",
+      data_collection: "allow",
       zdr: false,
       max_price: { prompt: 0, completion: 0 },
       sort: "latency",
@@ -772,7 +800,7 @@ describe("bounded LLM inference", () => {
     await generateTrip(defaultTripInput());
     const input = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
     expect(input.model).toBe("test/fast:free");
-    expect(input.provider).toMatchObject({ zdr: true, data_collection: "deny" });
+    expect(input.provider).toMatchObject({ zdr: true, data_collection: "allow" });
   });
   it("rejects an invalid ZDR value before reserving model quota or sending a request", async () => {
     vi.stubEnv("OPENROUTER_REQUIRE_ZDR", "invalid");

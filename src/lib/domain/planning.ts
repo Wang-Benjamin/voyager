@@ -3,7 +3,7 @@ import { tripInputSchema, dateSchema, timeSchema } from "./schema";
 
 export const planningStages = ["finding_places", "planning_days", "checking_plan"] as const;
 export type PlanningStage = (typeof planningStages)[number];
-export type CitySuggestion = { id: string; label: string };
+export type CitySuggestion = { id: string; label: string; provider?: "google" | "geoapify" };
 export const planningClientTimeout = 130000;
 export const planningPreviewSchema = z.object({
   date: dateSchema,

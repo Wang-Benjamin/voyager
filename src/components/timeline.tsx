@@ -163,9 +163,14 @@ function ActivityRow({ activity, index, ...props }: Props & { activity: Activity
         <button className="activity-name" type="button" onClick={() => props.onSelect(activity)}>
           {activity.name}
         </button>
-        <p className="activity-description">
-          {activity.description || "Add a description to make this stop your own."}
-        </p>
+        {activity.description ? (
+          <p className="activity-description">{activity.description}</p>
+        ) : null}
+        {activity.sources.some((source) => source.provider === "google") ? (
+          <span className="google-attribution" translate="no">
+            Google Maps
+          </span>
+        ) : null}
         <div className="activity-metadata">
           <span>
             <Clock3 size={14} />

@@ -8,7 +8,7 @@ Voyager interprets `OPENROUTER_MODEL=openrouter/free` as application-controlled 
 
 `OPENROUTER_FALLBACK_MODELS` specifies additional ordered free IDs. With an automatic primary, an operator's explicit fallbacks follow the first automatic choice, and remaining slots are filled automatically. With an explicit primary and an empty fallback value, only that model is used. At most three capable candidates are selected; capability metadata is not a guarantee of account-specific endpoint eligibility.
 
-All model requests retain `max_price: { prompt: 0, completion: 0 }`, `data_collection: "deny"`, schema support and provider fallbacks. `OPENROUTER_REQUIRE_ZDR` defaults to `false`, accepts only `true`/`false`, and is independent of model selection. Neither optional ZDR nor failover overrides stricter account/guardrail privacy. No failure handler permits paid endpoints or data collection.
+All model requests retain `max_price: { prompt: 0, completion: 0 }`, `data_collection: OPENROUTER_DATA_COLLECTION` (project default `"allow"`), schema support and provider fallbacks. `OPENROUTER_REQUIRE_ZDR` defaults to `false`, accepts only `true`/`false`, and is independent of model selection. Neither optional ZDR nor failover overrides stricter account/guardrail privacy. Failure handlers preserve the configured collection policy and never permit paid endpoints.
 
 Public metadata is cached for five minutes and concurrent reads are coalesced. Lookup is limited to four seconds. Transiently failing models cool down in-process for at least a minute; supplied retry/reset hints can extend that period. Restarting or using another server process resets these cooldowns; provider quotas remain authoritative.
 
@@ -30,6 +30,8 @@ Generation can return `generationMethod: "basic"` when AI is unavailable. This i
 | ERNIE generated 7,448 tokens at 165.8 tokens/s, then `cancelled`/499 near 45 seconds | The app's first-visible-content deadline cancelled ongoing generation. The public model catalog marks this endpoint as mandatory/high reasoning. Hidden reasoning is strongly consistent with the evidence; the token breakdown is needed to quantify it. Increasing only the output ceiling did not resolve the deadline mismatch. |
 
 See OpenRouter's [free-router selection](https://openrouter.ai/docs/guides/routing/routers/free-router), [reasoning controls](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens), [provider routing](https://openrouter.ai/docs/guides/routing/provider-selection), and [streaming semantics](https://openrouter.ai/docs/api_reference/streaming).
+
+A subsequent three-attempt trace completed through the basic fallback in about 3.1 seconds: Ling/Ant Digital returned 429, followed by privacy-related 404 rejections on the NVIDIA/Particle path. In that case model response generation never started. The blocking conditions were provider throttling and endpoint policy eligibility, not output size or a first-content timeout. Increasing token ceilings or waiting longer cannot resolve a privacy-policy rejection. The project subsequently approved collection-permitted routing; account settings must also allow the broader pool. public model capabilities alone cannot establish endpoint access.
 
 ## Test an actual itinerary workload
 
@@ -136,3 +138,7 @@ If evidence remains inconclusive, send OpenRouter support the generation ID from
 ## Transport evidence
 
 `llm_request_completed` records `headersMs`, `firstByteMs`, `firstFrameMs`, `firstContentMs`, bounded `responseType`, `bodyBytes`, `streamFrames`, `keepaliveFrames`, `reasoningObserved`, finish reason, supplied token counts, batch index/count and output ceiling. Missing values mean unobserved/unknown, not zero. These distinguish a connection that only sends keepalives from parsed reasoning frames or an ordinary JSON response buffered to completion. Logs never contain reasoning text or request/response bodies. `llm_model_failover`, `llm_retry_scheduled` and `llm_output_retry_scheduled` show bounded recovery; correlate them with `requestId`.
+
+## Approved project policy (2026-11-22)
+
+`OPENROUTER_DATA_COLLECTION=allow` broadens provider eligibility; `deny` remains an explicit opt-out. `OPENROUTER_REQUIRE_ZDR=false` is independent. Account privacy settings, especially free-model training permission and guardrails, still apply. The app and probe share this validated policy. Account credentials are never added to inference payloads; preference text is redacted. Google place facts stay outside model messages. Changing eligibility cannot remove provider capacity limits or guarantee free-model availability.

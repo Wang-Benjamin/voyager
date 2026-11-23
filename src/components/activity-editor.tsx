@@ -135,6 +135,8 @@ export function ActivityEditor({
       )
         return;
       setResolved(result.candidate);
+      setValue("name", result.candidate.name);
+      setValue("address", result.candidate.address);
       setValue("lat", String(result.candidate.location!.lat));
       setValue("lng", String(result.candidate.location!.lng));
     } catch (error) {
@@ -145,9 +147,6 @@ export function ActivityEditor({
   }
   async function submit(values: Values) {
     setError("");
-    const identityChanged = Boolean(
-      activity && (values.name !== activity.name || values.address !== activity.address),
-    );
     const cost = values.cost === "" ? null : toMinor(Number(values.cost), trip.input.currency);
     const coords =
       values.lat && values.lng ? { lat: Number(values.lat), lng: Number(values.lng) } : null;
@@ -156,6 +155,13 @@ export function ActivityEditor({
       coords &&
       activity.location.lat === coords.lat &&
       activity.location.lng === coords.lng;
+    const identityChanged = Boolean(
+      activity &&
+      (values.name !== activity.name ||
+        values.address !== activity.address ||
+        Boolean(activity.location) !== Boolean(coords) ||
+        (activity.location && coords && !unchangedCoordinates)),
+    );
     const location =
       resolved?.location ?? (identityChanged && unchangedCoordinates ? null : coords);
     const updated: Activity = {
@@ -186,7 +192,9 @@ export function ActivityEditor({
     };
     if (resolved) {
       updated.placeId = resolved.id;
-      updated.googlePlaceId = null;
+      updated.googlePlaceId = resolved.googlePlaceId ?? null;
+      updated.name = resolved.name;
+      updated.address = resolved.address;
       updated.hours = resolved.hours;
       updated.openingHours = resolved.openingHours;
       updated.sources = [resolved.source];

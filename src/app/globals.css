@@ -2933,3 +2933,11 @@ input[type="checkbox"] {
     border: 1px solid ButtonText;
   }
 }
+
+.google-attribution {
+  font-weight: 400;
+  font-style: normal;
+  color: #5e5e5e;
+  white-space: nowrap;
+  letter-spacing: normal;
+}

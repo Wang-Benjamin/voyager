@@ -29,10 +29,13 @@ export function freeModelProviderPreferences(env: Record<string, string | undefi
   const value = env.OPENROUTER_REQUIRE_ZDR?.trim().toLowerCase() || "false";
   if (value !== "true" && value !== "false")
     throw new Error("Set OPENROUTER_REQUIRE_ZDR to true or false.");
+  const collection = env.OPENROUTER_DATA_COLLECTION?.trim().toLowerCase() || "allow";
+  if (collection !== "allow" && collection !== "deny")
+    throw new Error("Set OPENROUTER_DATA_COLLECTION to allow or deny.");
   return {
     allow_fallbacks: true,
     require_parameters: true,
-    data_collection: "deny",
+    data_collection: collection,
     zdr: value === "true",
     max_price: { prompt: 0, completion: 0 },
     sort: "latency",

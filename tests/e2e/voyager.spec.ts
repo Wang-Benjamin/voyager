@@ -331,6 +331,9 @@ test("basic itineraries stay labelled after saving, reopening and guest sharing"
   await sample(page);
   const notice = page.getByRole("status").filter({ hasText: "Basic itinerary" });
   await expect(notice).toBeVisible();
+  await expect(
+    page.getByText("Add a description to make this stop your own.", { exact: true }),
+  ).toHaveCount(0);
   await expect(notice).toContainText("Review costs");
   await page.getByRole("button", { name: "Save trip", exact: true }).click();
   await expect(page).toHaveURL(/\/trips\//);
@@ -363,6 +366,76 @@ test("basic itineraries stay labelled after saving, reopening and guest sharing"
       .violations,
   ).toEqual([]);
   await page.screenshot({ path: "/tmp/voyager-basic-itinerary.png", fullPage: true });
+});
+test("unmatched Google listings offer a search, and only transient detail errors offer retry", async ({
+  page,
+}) => {
+  let mode: "unmatched" | "configuration" | "transient" = "unmatched";
+  let calls = 0;
+  await page.route("**/api/places/details", async (route) => {
+    calls++;
+    if (mode !== "unmatched")
+      return route.fulfill({
+        status: mode === "configuration" ? 503 : 502,
+        json: {
+          error: {
+            code: mode === "configuration" ? "PROVIDER_SETUP" : "PROVIDER_UNAVAILABLE",
+            message: "Place information is unavailable right now.",
+            retryable: mode === "transient",
+          },
+        },
+      });
+    const { activity } = route.request().postDataJSON();
+    const maps = new URL("https://www.google.com/maps/search/");
+    maps.searchParams.set("api", "1");
+    maps.searchParams.set("query", `${activity.name}, ${activity.address}`);
+    await route.fulfill({
+      json: {
+        placeId: null,
+        name: activity.name,
+        rating: null,
+        ratingCount: null,
+        hours: [],
+        priceLevel: null,
+        website: null,
+        mapsUrl: maps.toString(),
+        reviews: [],
+        message:
+          "We couldn't verify a matching Google listing. Search Google Maps to check this place.",
+      },
+    });
+  });
+  await sample(page);
+  const stop = page.getByRole("button", { name: "Pastéis de Belém", exact: true });
+  await stop.click();
+  const dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByRole("link", { name: "Search Google Maps", exact: true }),
+  ).toHaveAttribute("href", /^https:\/\/www\.google\.com\/maps\/search\//);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Read reviews", exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(stop).toBeFocused();
+  mode = "configuration";
+  await stop.click();
+  await expect(dialog.getByRole("alert")).toContainText("Place information is unavailable");
+  await expect(dialog.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  mode = "transient";
+  await stop.click();
+  await expect(dialog.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
+  mode = "unmatched";
+  await dialog.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(dialog.getByRole("link", { name: "Search Google Maps", exact: true })).toBeVisible();
+  expect(calls).toBe(4);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(dialog.getByRole("link", { name: "Search Google Maps", exact: true })).toBeVisible();
+  expect(
+    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
+      .violations,
+  ).toEqual([]);
+  await page.screenshot({ path: "/tmp/voyager-unmatched-google.png", fullPage: true });
 });
 test("manual activities can be added, moved between days, and removed", async ({ page }) => {
   await sample(page);
@@ -619,4 +692,100 @@ test("account changes update the initial avatar and verify the current password"
   await page.getByLabel("Current password", { exact: true }).fill("Disposable-test-12345");
   await page.getByRole("button", { name: "Change password", exact: true }).click();
   await expect(page.getByText("Password changed.", { exact: true })).toBeVisible();
+});
+
+test("Google stops keep canonical identity, attribution and reference-only draft recovery", async ({
+  page,
+}) => {
+  let generated = makeDemoTrip(defaultTripInput())!;
+  await page.route("**/api/planner/generate", async (route) => {
+    generated = makeDemoTrip(route.request().postDataJSON())!;
+    generated.days[0].activities[0] = {
+      ...generated.days[0].activities[0],
+      name: "Temple Court",
+      address: "5 Beekman St, NY 10038",
+      googlePlaceId: "canonical-google-id",
+      placeId: "canonical-google-id",
+      sources: [
+        {
+          provider: "google",
+          id: "canonical-google-id",
+          url: "https://www.google.com/maps",
+          retrievedAt: new Date().toISOString(),
+        },
+      ],
+    };
+    await route.fulfill({
+      contentType: "application/x-ndjson",
+      body: JSON.stringify({ type: "result", itinerary: generated }) + "\n",
+    });
+  });
+  await sample(page);
+  await expect(
+    page.locator(".timeline-item").first().getByText("Google Maps", { exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => sessionStorage.getItem("voyager:draft:v1")))
+    .toContain("Saved Google place");
+  const stored = await page.evaluate(() => sessionStorage.getItem("voyager:draft:v1")!);
+  expect(stored).not.toContain("Temple Court");
+  expect(stored).not.toContain("5 Beekman");
+  let refreshes = 0;
+  await page.route("**/api/places/refresh", async (route) => {
+    refreshes++;
+    expect(route.request().postDataJSON().itinerary.days[0].activities[0]).toMatchObject({
+      name: "Saved Google place",
+      googlePlaceId: "canonical-google-id",
+      location: null,
+    });
+    generated.days[0].activities[0].name = "Temple Court current listing";
+    await route.fulfill({ json: { itinerary: generated } });
+  });
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Temple Court current listing", exact: true }),
+  ).toBeVisible();
+  expect(refreshes).toBe(1);
+  await page.route("**/api/places/resolve", (route) =>
+    route.fulfill({
+      json: {
+        candidate: {
+          id: "resolved-google-id",
+          googlePlaceId: "resolved-google-id",
+          name: "Canonical restaurant",
+          category: "food",
+          address: "Verified Google address",
+          location: { lat: 38.7, lng: -9.1 },
+          openingHours: null,
+          hours: null,
+          source: {
+            provider: "google",
+            id: "resolved-google-id",
+            url: "https://www.google.com/maps",
+            retrievedAt: new Date().toISOString(),
+          },
+        },
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "Add activity", exact: true }).click();
+  await page.getByLabel("Activity name", { exact: true }).fill("Old restaurant name");
+  await page.getByLabel("Location or address", { exact: true }).fill("Some address");
+  await page.getByRole("button", { name: "Find location", exact: true }).click();
+  await expect(page.getByLabel("Activity name", { exact: true })).toHaveValue(
+    "Canonical restaurant",
+  );
+  await expect(page.getByLabel("Location or address", { exact: true })).toHaveValue(
+    "Verified Google address",
+  );
+  await page.getByRole("button", { name: "Save activity", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Canonical restaurant", exact: true }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: "test-results/google-first-mobile.png", fullPage: true });
+  const audit = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+    .analyze();
+  expect(audit.violations).toEqual([]);
 });

@@ -53,7 +53,7 @@ Demo mode is blocked in production by default. Deploy connected mode for real us
 - Locally bundled fonts; lazy-loaded Firebase and Google Maps integrations.
 - Firebase email/password auth, server-verified identity, Firestore live listeners, and transactional optimistic concurrency.
 - OpenRouter free-only structured output with compact prompts, progressive day previews, content-aware timeouts, bounded repair, no-training/no-retention routing, application quotas, and safe latency metrics. See [inference configuration](docs/setup.md#2-openrouter-free-only-inference).
-- Geoapify for reusable recommendation facts; Google Maps for maps, live place enrichment, and routes.
+- Google Maps for city suggestions, canonical places, current details, time zones, maps and routes; Geoapify only for temporary Google outages.
 
 See [architecture and API contracts](docs/architecture.md), [DESIGN.md](DESIGN.md), and [UX-CONTRACT.md](UX-CONTRACT.md).
 

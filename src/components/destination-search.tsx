@@ -55,7 +55,8 @@ export function DestinationSearch({
         .then(({ suggestions }) => {
           if (!current) return;
           if (cache.current.size >= 50) cache.current.delete(cache.current.keys().next().value!);
-          cache.current.set(query.toLowerCase(), suggestions);
+          if (!suggestions.some((city) => city.provider === "google"))
+            cache.current.set(query.toLowerCase(), suggestions);
           setItems(suggestions);
         })
         .catch(() => {
@@ -174,6 +175,11 @@ export function DestinationSearch({
               </li>
             ))}
           </ul>
+          {items.some((city) => city.provider === "google") ? (
+            <p className="google-attribution" translate="no">
+              Google Maps
+            </p>
+          ) : null}
           {!items.length ? (
             <div className="city-search-status" role="status">
               {loading ? (

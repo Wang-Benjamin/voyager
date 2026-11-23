@@ -3,7 +3,12 @@ import { type TripInput } from "../domain/schema";
 import { generateTrip } from "./planner";
 import { errorResponse } from "./errors";
 
-export function generationResponse(input: TripInput, requestId: string, signal: AbortSignal) {
+export function generationResponse(
+  input: TripInput,
+  requestId: string,
+  signal: AbortSignal,
+  privateValues: string[] = [],
+) {
   const cancellation = new AbortController();
   const generationSignal = AbortSignal.any([signal, cancellation.signal]);
   let active = true;
@@ -18,6 +23,7 @@ export function generationResponse(input: TripInput, requestId: string, signal: 
         try {
           const itinerary = await generateTrip(input, {
             requestId,
+            privateValues,
             signal: generationSignal,
             onProgress: (stage) => send({ type: "progress", stage }),
             onPreview: (days) => send({ type: "preview", days }),

@@ -1,4 +1,5 @@
 "use client";
+import { googleReferences, needsPlaceRefresh } from "@/lib/domain/place-storage";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -139,8 +140,10 @@ export function TripWorkspace({
       if (!active || polling || document.hidden) return;
       polling = true;
       try {
-        const result = await api<{ plan: Plan }>(`plans/${id}`);
-        if (active) receive(result.plan);
+        const result = await api<{ plan?: Plan }>(
+          `plans/${id}?knownRevision=${latest.current.plan?.revision ?? 0}`,
+        );
+        if (active && result.plan) receive(result.plan);
       } catch (error) {
         if (active && error instanceof ApiError && [401, 403, 404].includes(error.status))
           setError(error.message);
@@ -156,8 +159,9 @@ export function TripWorkspace({
               firestore.doc(client.firebaseDatabase(), "plans", id),
               (snapshot) => {
                 if (!active) return;
-                if (snapshot.exists()) receive(snapshot.data() as Plan);
-                else setError("This trip was deleted or is no longer available.");
+                if (snapshot.exists()) {
+                  if (snapshot.data().revision > (latest.current.plan?.revision ?? 0)) void poll();
+                } else setError("This trip was deleted or is no longer available.");
               },
               () => {
                 if (active)
@@ -185,12 +189,38 @@ export function TripWorkspace({
   }, [planId, readOnly, subscribe, session.mode, receive]);
   useEffect(() => {
     if (!savedPlan) return;
+    let active = true;
+    const controller = new AbortController();
     try {
       const stored = sessionStorage.getItem(PENDING_KEY);
       if (!stored) return;
       const value = JSON.parse(stored) as Pending & { uid: string };
       if (value.itinerary?.id === savedPlan.id && value.uid === session.profile?.uid) {
         const recovered = { ...value, itinerary: itinerarySchema.parse(value.itinerary) };
+        if (needsPlaceRefresh(recovered.itinerary)) {
+          queueMicrotask(() => {
+            if (!active) return;
+            void api<{ itinerary: Itinerary }>("places/refresh", {
+              method: "POST",
+              body: { itinerary: recovered.itinerary },
+              timeout: 90000,
+              signal: controller.signal,
+            })
+              .then(({ itinerary }) => {
+                if (
+                  !active ||
+                  latest.current.pending?.mutationId !== recovered.mutationId ||
+                  latest.current.busy
+                )
+                  return;
+                setTrip(itinerary);
+                setPending({ ...recovered, itinerary });
+              })
+              .catch((error) => {
+                if (active) setError(readableError(error));
+              });
+          });
+        }
         setTrip(recovered.itinerary);
         setPending(recovered);
         if (value.expectedRevision !== savedPlan.revision) setRemote(savedPlan);
@@ -199,13 +229,17 @@ export function TripWorkspace({
     } catch {
       sessionStorage.removeItem(PENDING_KEY);
     }
+    return () => {
+      active = false;
+      controller.abort();
+    };
     // Recovery is scoped to the loaded trip and authenticated account.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedPlan?.id, session.profile?.uid]);
   useEffect(() => {
     if (!plan && !readOnly) {
       try {
-        sessionStorage.setItem(DRAFT_KEY, JSON.stringify(trip));
+        sessionStorage.setItem(DRAFT_KEY, JSON.stringify(googleReferences(trip)));
       } catch {
         setError(
           "This browser couldn't retain your draft. Keep this tab open until you've saved the trip.",
@@ -234,7 +268,11 @@ export function TripWorkspace({
       if (value)
         sessionStorage.setItem(
           PENDING_KEY,
-          JSON.stringify({ ...value, uid: session.profile?.uid }),
+          JSON.stringify({
+            ...value,
+            itinerary: googleReferences(value.itinerary),
+            uid: session.profile?.uid,
+          }),
         );
       else sessionStorage.removeItem(PENDING_KEY);
     } catch {

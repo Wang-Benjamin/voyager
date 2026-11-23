@@ -33,12 +33,12 @@ describe("free model routing configuration", () => {
     ]);
   });
   it.each([undefined, "", "false", " FALSE "])(
-    "makes request-level ZDR optional (%s) without allowing data collection or paid endpoints",
+    "makes request-level ZDR optional (%s) while allowing collection and excluding paid endpoints",
     (value) => {
       expect(freeModelProviderPreferences({ OPENROUTER_REQUIRE_ZDR: value })).toEqual({
         allow_fallbacks: true,
         require_parameters: true,
-        data_collection: "deny",
+        data_collection: "allow",
         zdr: false,
         max_price: { prompt: 0, completion: 0 },
         sort: "latency",
@@ -74,4 +74,16 @@ describe("free model routing configuration", () => {
     expect(rateLimitRetries("99")).toBe(2);
     for (const value of ["-1", "NaN", "0.5"]) expect(rateLimitRetries(value)).toBe(2);
   });
+});
+
+it("supports explicit collection denial and rejects invalid collection settings", () => {
+  expect(freeModelProviderPreferences({ OPENROUTER_DATA_COLLECTION: "deny" }).data_collection).toBe(
+    "deny",
+  );
+  expect(
+    freeModelProviderPreferences({ OPENROUTER_DATA_COLLECTION: " ALLOW " }).data_collection,
+  ).toBe("allow");
+  expect(() => freeModelProviderPreferences({ OPENROUTER_DATA_COLLECTION: "true" })).toThrow(
+    "allow or deny",
+  );
 });
