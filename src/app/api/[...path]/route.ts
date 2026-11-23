@@ -473,7 +473,7 @@ async function handler(request: NextRequest) {
         "Demo mode is only available locally. Configure the services before deploying Voyager.",
       );
     sameOrigin(request);
-    const user = await requestUser(request);
+    const user = await requestUser(request, requestId);
     const path = request.nextUrl.pathname.replace(/^\/api\//, "").split("/");
     const response = await dispatch(request, user, path, requestId);
     response.headers.set("Cache-Control", "no-store, private");

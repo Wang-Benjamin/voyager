@@ -12,6 +12,11 @@ import { type NextRequest } from "next/server";
 import { isDemo, sessionSecret } from "./config";
 import { adminApp, repository } from "./repository";
 import { AppError } from "./errors";
+import {
+  accountConfiguration,
+  accountFailureCode,
+  accountFailureDetails,
+} from "./account-diagnostics";
 import { usernameSchema, type Profile } from "../domain/schema";
 
 type Session = { uid: string; guest: boolean; exp: number };
@@ -50,13 +55,20 @@ function readSession(token?: string): Session | null {
     return null;
   }
 }
-export async function requestUser(request: NextRequest): Promise<RequestUser> {
+export async function requestUser(request: NextRequest, requestId?: string): Promise<RequestUser> {
   const authorization = request.headers.get("authorization");
   if (!isDemo() && authorization?.startsWith("Bearer ")) {
     let uid: string;
+    let phase: "import_auth_sdk" | "initialize_admin" | "initialize_auth" | "verify_id_token" =
+      "import_auth_sdk";
     try {
       const { getAuth } = await import("firebase-admin/auth");
-      const identity = await getAuth(await adminApp()).verifyIdToken(authorization.slice(7), true);
+      phase = "initialize_admin";
+      const app = await adminApp();
+      phase = "initialize_auth";
+      const auth = getAuth(app);
+      phase = "verify_id_token";
+      const identity = await auth.verifyIdToken(authorization.slice(7), true);
       uid = identity.uid;
     } catch (error) {
       const code = accountFailureCode(error);
@@ -76,12 +88,12 @@ export async function requestUser(request: NextRequest): Promise<RequestUser> {
           "SESSION_EXPIRED",
           "Your session expired. Sign in again to continue; your current draft is still here.",
         );
-      accountUnavailable("verify_identity", code);
+      accountUnavailable("verify_identity", phase, error, requestId);
     }
     try {
       return { uid, guest: false, profile: await repository().get<Profile>("users", uid) };
     } catch (error) {
-      accountUnavailable("load_profile", accountFailureCode(error));
+      accountUnavailable("load_profile", "load_profile", error, requestId);
     }
   }
   const saved = readSession(request.cookies.get(COOKIE)?.value);
@@ -92,18 +104,25 @@ export async function requestUser(request: NextRequest): Promise<RequestUser> {
   const uid = `guest_${randomUUID()}`;
   return { uid, guest: true, profile: null, cookie: sessionCookie(uid, true) };
 }
-function accountFailureCode(error: unknown): string | number | undefined {
-  if (!error || typeof error !== "object" || !("code" in error)) return;
-  const { code } = error;
-  if (typeof code === "number" && Number.isSafeInteger(code)) return code;
-  if (typeof code === "string" && /^(?:auth|app)\/[a-z-]{1,60}$/.test(code)) return code;
-}
 function accountUnavailable(
   stage: "verify_identity" | "load_profile",
-  code?: string | number,
+  phase:
+    "import_auth_sdk" | "initialize_admin" | "initialize_auth" | "verify_id_token" | "load_profile",
+  error: unknown,
+  requestId?: string,
 ): never {
   // Firebase messages can include tokens, credentials, and account details. Log codes only.
-  console.error(JSON.stringify({ event: "account_service_failed", stage, code }));
+  console.error(
+    JSON.stringify({
+      event: "account_service_failed",
+      stage,
+      phase,
+      requestId,
+      runtime: process.version,
+      ...accountFailureDetails(error),
+      configuration: accountConfiguration(),
+    }),
+  );
   throw new AppError(
     503,
     "ACCOUNT_UNAVAILABLE",
