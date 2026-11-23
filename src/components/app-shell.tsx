@@ -111,7 +111,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <ErrorNotice
             message={session.error}
             action="Try again"
-            onAction={() => void session.refresh()}
+            onAction={() => void session.refresh().catch(() => {})}
           />
         </div>
       ) : null}

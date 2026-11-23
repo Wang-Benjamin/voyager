@@ -10,7 +10,7 @@ import {
 } from "react";
 import { Check, X, AlertCircle } from "lucide-react";
 import { type Profile } from "@/lib/domain/schema";
-import { api, readableError } from "@/lib/client/api";
+import { api, ApiError, readableError } from "@/lib/client/api";
 
 type SessionState = {
   profile: Profile | null;
@@ -57,7 +57,15 @@ export function Providers({ children }: { children: ReactNode }) {
       if (request === sequence.current) setState({ ...result, loading: false, error: "" });
     } catch (error) {
       if (request === sequence.current)
-        setState((previous) => ({ ...previous, loading: false, error: readableError(error) }));
+        setState((previous) => ({
+          ...previous,
+          ...(error instanceof ApiError && error.status === 401
+            ? { profile: null, needsProfile: false }
+            : {}),
+          loading: false,
+          error: readableError(error),
+        }));
+      throw error;
     }
   }, []);
   useEffect(() => {
@@ -67,15 +75,15 @@ export function Providers({ children }: { children: ReactNode }) {
       void Promise.all([import("@/lib/client/firebase"), import("firebase/auth")])
         .then(([client, auth]) => {
           if (active)
-            unsubscribe = auth.onAuthStateChanged(client.firebaseAuth(), () => {
-              void refresh();
+            unsubscribe = auth.onIdTokenChanged(client.firebaseAuth(), () => {
+              void refresh().catch(() => {});
             });
         })
         .catch((error) => {
           if (active)
             setState((previous) => ({ ...previous, loading: false, error: readableError(error) }));
         });
-    } else void refresh();
+    } else void refresh().catch(() => {});
     return () => {
       active = false;
       unsubscribe?.();

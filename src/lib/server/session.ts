@@ -53,20 +53,35 @@ function readSession(token?: string): Session | null {
 export async function requestUser(request: NextRequest): Promise<RequestUser> {
   const authorization = request.headers.get("authorization");
   if (!isDemo() && authorization?.startsWith("Bearer ")) {
+    let uid: string;
     try {
       const { getAuth } = await import("firebase-admin/auth");
       const identity = await getAuth(await adminApp()).verifyIdToken(authorization.slice(7), true);
-      return {
-        uid: identity.uid,
-        guest: false,
-        profile: await repository().get<Profile>("users", identity.uid),
-      };
-    } catch {
-      throw new AppError(
-        401,
-        "SESSION_EXPIRED",
-        "Your session expired. Sign in again to continue; your current draft is still here.",
-      );
+      uid = identity.uid;
+    } catch (error) {
+      const code = accountFailureCode(error);
+      if (code === "auth/id-token-expired")
+        throw new AppError(401, "TOKEN_EXPIRED", "Your session needs to be refreshed.");
+      if (
+        [
+          "auth/id-token-revoked",
+          "auth/invalid-id-token",
+          "auth/argument-error",
+          "auth/user-disabled",
+          "auth/user-not-found",
+        ].includes(String(code ?? ""))
+      )
+        throw new AppError(
+          401,
+          "SESSION_EXPIRED",
+          "Your session expired. Sign in again to continue; your current draft is still here.",
+        );
+      accountUnavailable("verify_identity", code);
+    }
+    try {
+      return { uid, guest: false, profile: await repository().get<Profile>("users", uid) };
+    } catch (error) {
+      accountUnavailable("load_profile", accountFailureCode(error));
     }
   }
   const saved = readSession(request.cookies.get(COOKIE)?.value);
@@ -76,6 +91,25 @@ export async function requestUser(request: NextRequest): Promise<RequestUser> {
   }
   const uid = `guest_${randomUUID()}`;
   return { uid, guest: true, profile: null, cookie: sessionCookie(uid, true) };
+}
+function accountFailureCode(error: unknown): string | number | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return;
+  const { code } = error;
+  if (typeof code === "number" && Number.isSafeInteger(code)) return code;
+  if (typeof code === "string" && /^(?:auth|app)\/[a-z-]{1,60}$/.test(code)) return code;
+}
+function accountUnavailable(
+  stage: "verify_identity" | "load_profile",
+  code?: string | number,
+): never {
+  // Firebase messages can include tokens, credentials, and account details. Log codes only.
+  console.error(JSON.stringify({ event: "account_service_failed", stage, code }));
+  throw new AppError(
+    503,
+    "ACCOUNT_UNAVAILABLE",
+    "Couldn't connect to your account. Please try again in a moment; your current draft is still here.",
+    true,
+  );
 }
 export function requireAccount(user: RequestUser) {
   if (user.guest)

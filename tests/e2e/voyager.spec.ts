@@ -501,6 +501,46 @@ test("guest registration saves the same draft and renders an initial avatar", as
   ).toBeVisible();
   await expect(page.locator('input[type="file"]')).toHaveCount(0);
 });
+test("account registration and sign-in survive reopening and recover from incorrect credentials", async ({
+  browser,
+}) => {
+  const context = await browser.newContext();
+  let page = await context.newPage();
+  const username = unique();
+  await page.goto("/");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "Create an account", exact: true }).click();
+  await page.getByLabel("Username", { exact: true }).fill(username);
+  await page.getByLabel("Email", { exact: true }).fill(`${username}@example.test`);
+  await page.getByLabel("Password", { exact: true }).fill("Disposable-test-12345");
+  await page.getByRole("button", { name: "Create account", exact: true }).click();
+  await expect(page.getByLabel(`Account: ${username}`, { exact: true })).toBeVisible();
+  const persisted = await context.storageState();
+  await context.close();
+
+  const reopened = await browser.newContext({ storageState: persisted });
+  page = await reopened.newPage();
+  await page.goto("/");
+  await expect(page.getByLabel(`Account: ${username}`, { exact: true })).toBeVisible();
+  await expect(page.getByText(/Your session expired/)).toHaveCount(0);
+  await page.getByLabel(`Account: ${username}`, { exact: true }).click();
+  await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeEnabled();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByLabel("Email", { exact: true }).fill(`${username}@example.test`);
+  await page.getByLabel("Password", { exact: true }).fill("Incorrect-test-12345");
+  await page.getByRole("button", { name: "Sign in", exact: true }).last().click();
+  await expect(page.getByRole("dialog")).toContainText("The email or password doesn't match.");
+  await page.getByLabel("Password", { exact: true }).fill("Disposable-test-12345");
+  await page.getByLabel("Password", { exact: true }).press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByLabel(`Account: ${username}`, { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel(`Account: ${username}`, { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await reopened.close();
+});
 test("sharing, live collaboration, guest viewing, and revocation work together", async ({
   browser,
 }) => {

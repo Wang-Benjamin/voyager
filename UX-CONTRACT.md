@@ -64,6 +64,8 @@ Generation may offer a complete `generationMethod: basic` itinerary when AI plan
 
 Saved edits are pessimistic with a locally retained draft. Every commit has an idempotency key and expected revision. On conflict, retain local work and offer loading the newest saved version; no silent overwrite. Abort stale map/detail requests. Shared pages poll only while visible; authenticated connected mode uses Firestore listeners. Local edits are never replaced by incoming snapshots while a save or recovery is pending. Authorization failure stops mutation and prompts reauthentication. All requests have bounded timeouts.
 
+Account requests wait for stored authentication to finish restoring. Expired ID tokens refresh once automatically; unusable sessions clear the stale login and allow signing in again while retaining the current draft. Temporary account-service failures retain the login and offer retry instead of reporting session expiry. Sign-in success requires a confirmed Voyager session. If registration creates an identity but profile setup or session confirmation fails, retain the chosen username and resume Finish account. Source: `docs/architecture.md`, connected authentication contract.
+
 Place enrichment distinguishes an unverified Google identity from a service failure. An unmatched place keeps its original source facts and offers Search Google Maps without a red alert or repeated lookup action. Never borrow a nearby venue's ratings to fill the gap. Details errors offer Try again only when retryable; cancelled development-effect replays do not dispatch duplicate lookups. Blank activity descriptions have no filler copy.
 
 ## Validation

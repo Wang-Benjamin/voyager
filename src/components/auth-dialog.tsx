@@ -39,6 +39,7 @@ export function AuthDialog({
   });
   async function submit(values: Values) {
     setError("");
+    let accountCreated = false;
     if (registering) {
       const parsed = usernameSchema.safeParse(values.username);
       if (!parsed.success) {
@@ -63,13 +64,9 @@ export function AuthDialog({
         ]);
         if (registering) {
           await auth.createUserWithEmailAndPassword(firebaseAuth(), values.email, values.password);
-          try {
-            await api("profile", { method: "POST", body: { username: values.username } });
-          } catch (error) {
-            setCompleting(true);
-            setProfileName(values.username);
-            throw error;
-          }
+          accountCreated = true;
+          setProfileName(values.username);
+          await api("profile", { method: "POST", body: { username: values.username } });
         } else {
           await auth.signInWithEmailAndPassword(firebaseAuth(), values.email, values.password);
           const info = await api<{ needsProfile: boolean }>("session");
@@ -84,6 +81,11 @@ export function AuthDialog({
       onClose();
       onSuccess?.();
     } catch (error) {
+      if (accountCreated) {
+        const expired = error instanceof ApiError && error.status === 401;
+        setCompleting(!expired);
+        if (expired) setRegistering(false);
+      }
       setError(readableError(error));
       if (error instanceof ApiError)
         Object.entries(error.fields).forEach(([key, message]) => {
@@ -107,6 +109,10 @@ export function AuthDialog({
       onClose();
       onSuccess?.();
     } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setCompleting(false);
+        setRegistering(false);
+      }
       setError(readableError(error));
     } finally {
       setCompleteBusy(false);
