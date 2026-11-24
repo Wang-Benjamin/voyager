@@ -102,6 +102,33 @@ async function reviseStrict(input = defaultTripInput()) {
   return result.proposal;
 }
 describe("bounded LLM inference", () => {
+  it("attaches already retrieved Google price ranges without another provider or model call", async () => {
+    const original = demoCandidates("Lisbon")!;
+    const candidates = original.candidates.map((candidate) => ({
+      ...candidate,
+      googlePlaceId: candidate.id,
+      source: { ...candidate.source, provider: "google" as const },
+      costRange: { min: 2000, max: 3000, currency: "USD" },
+    }));
+    vi.mocked(retrievePlaces).mockResolvedValue({
+      ...original,
+      candidates,
+      center: candidates[0].location!,
+    });
+    fetchMock.mockResolvedValue(response(validOutput()));
+    const result = await generateTrip(defaultTripInput());
+    expect(result.days[0].activities[0]).toMatchObject({
+      cost: null,
+      costStatus: "source",
+      costBasis: "person",
+      costRange: { min: 2000, max: 3000, currency: "USD" },
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const request = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
+    expect(
+      request.messages.map((message: { content: string }) => message.content).join(" "),
+    ).not.toContain("costRange");
+  });
   it("replaces an AI day with usable sourced stops when known Google hours make every chosen stop unavailable", async () => {
     const original = demoCandidates("Lisbon")!;
     const candidates = original.candidates.map((candidate, index) => ({

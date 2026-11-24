@@ -6,6 +6,7 @@ import {
   type Plan,
   type PlanSummary,
   type RouteLeg,
+  type TripInput,
   type Warning,
 } from "./schema";
 
@@ -40,25 +41,83 @@ export function durationLabel(value: number) {
   const m = value % 60;
   return h ? `${h}h${m ? ` ${m}m` : ""}` : `${m} min`;
 }
-export function activityCost(activity: Activity, travelers: number) {
-  return activity.cost === null
-    ? null
-    : activity.cost * (activity.costBasis === "person" ? travelers : 1);
+type ActivityPrice = Pick<
+  Activity,
+  "cost" | "costRange" | "costBasis" | "costStatus" | "priceLevel"
+>;
+export function activityCost(activity: ActivityPrice, travelers: number) {
+  const cost = activity.cost ?? activity.costRange?.min ?? null;
+  return cost === null ? null : cost * (activity.costBasis === "person" ? travelers : 1);
+}
+export function activityCostRange(activity: ActivityPrice, travelers: number, currency: string) {
+  const factor = activity.costBasis === "person" ? travelers : 1;
+  if (activity.cost !== null)
+    return { min: activity.cost * factor, max: activity.cost * factor, currency };
+  if (!activity.costRange) return null;
+  return {
+    min: activity.costRange.min * factor,
+    max: activity.costRange.max === null ? null : activity.costRange.max * factor,
+    currency: activity.costRange.currency,
+  };
+}
+export function moneyRange(min: number, max: number | null, currency: string) {
+  return max === null
+    ? `${money(min, currency)}+`
+    : min === max
+      ? money(min, currency)
+      : `${money(min, currency)}–${money(max, currency)}`;
+}
+const priceLevels = {
+  PRICE_LEVEL_FREE: "Free",
+  PRICE_LEVEL_INEXPENSIVE: "Inexpensive",
+  PRICE_LEVEL_MODERATE: "Moderate",
+  PRICE_LEVEL_EXPENSIVE: "Expensive",
+  PRICE_LEVEL_VERY_EXPENSIVE: "Very expensive",
+};
+export function activityCostLabel(activity: ActivityPrice, travelers: number, currency: string) {
+  const range = activityCostRange(activity, travelers, currency);
+  if (!range)
+    return activity.priceLevel
+      ? `${priceLevels[activity.priceLevel]} · price unavailable`
+      : "Price unavailable";
+  if (range.min === 0 && range.max === 0) return "Free";
+  return `${moneyRange(range.min, range.max, range.currency)}${range.currency !== currency ? ` ${range.currency}` : ""}${activity.costStatus === "estimated" || activity.costRange ? " est." : ""} · ${travelers === 1 ? "1 traveler" : `group of ${travelers}`}`;
 }
 export function totals(trip: Itinerary) {
-  const days = trip.days.map((day) =>
-    day.activities.reduce(
-      (sum, activity) => sum + (activityCost(activity, trip.input.travelers) ?? 0),
-      0,
-    ),
-  );
-  const unknown = trip.days
-    .flatMap((day) => day.activities)
-    .filter((activity) => activity.cost === null).length;
+  const estimates = trip.days.map((day) => {
+    let min = 0;
+    let max: number | null = 0;
+    let unknown = 0;
+    for (const activity of day.activities) {
+      const range = activityCostRange(activity, trip.input.travelers, trip.input.currency);
+      if (!range || range.currency !== trip.input.currency) {
+        unknown++;
+        continue;
+      }
+      min += range.min;
+      max = max === null || range.max === null ? null : max + range.max;
+    }
+    return { min, max, unknown, known: day.activities.length - unknown };
+  });
+  const days = estimates.map((day) => day.min);
+  const daysMax = estimates.map((day) => day.max);
+  const unknown = estimates.reduce((sum, day) => sum + day.unknown, 0);
   const budget =
     toMinor(trip.input.budget, trip.input.currency) *
     (trip.input.budgetBasis === "person" ? trip.input.travelers : 1);
-  return { days, total: days.reduce((sum, cost) => sum + cost, 0), unknown, budget };
+  return {
+    days,
+    daysMax,
+    estimates,
+    total: days.reduce((sum, cost) => sum + cost, 0),
+    totalMax: daysMax.reduce<number | null>(
+      (sum, cost) => (sum === null || cost === null ? null : sum + cost),
+      0,
+    ),
+    known: estimates.reduce((sum, day) => sum + day.known, 0),
+    unknown,
+    budget,
+  };
 }
 export function warnings(trip: Itinerary, routes: RouteLeg[] = []): Warning[] {
   const result: Warning[] = [];
@@ -68,10 +127,15 @@ export function warnings(trip: Itinerary, routes: RouteLeg[] = []): Warning[] {
       code: "budget",
       message: `The known estimate is ${money(costs.total - costs.budget, trip.input.currency)} over your group budget.`,
     });
+  else if (costs.totalMax === null || costs.totalMax > costs.budget)
+    result.push({
+      code: "budget",
+      message: "The upper end of the price estimate may exceed your group budget.",
+    });
   if (costs.unknown)
     result.push({
       code: "unknown-cost",
-      message: `${costs.unknown} ${costs.unknown === 1 ? "activity has" : "activities have"} no cost estimate. The total is incomplete.`,
+      message: `${costs.unknown} ${costs.unknown === 1 ? "activity has" : "activities have"} no cost estimate in ${trip.input.currency}. The total is incomplete; prices in other currencies are excluded.`,
     });
   for (const day of trip.days) {
     const weekday = new Date(`${day.date}T12:00:00Z`).getUTCDay();
@@ -112,14 +176,22 @@ export function warnings(trip: Itinerary, routes: RouteLeg[] = []): Warning[] {
       }
       if (activity.hours) {
         const intervals = activity.hours.filter((hours) => hours.weekday === weekday);
-        if (
-          !intervals.some((hours) => start >= minutes(hours.opens) && end <= minutes(hours.closes))
-        )
+        const window = intervals.find(
+          (hours) => start >= minutes(hours.opens) && start < minutes(hours.closes),
+        );
+        if (!window)
           result.push({
             code: "closed",
             dayId: day.id,
             activityId: activity.id,
-            message: `${activity.name} may be closed at the scheduled time. Check its current hours.`,
+            message: `${activity.name} is closed at ${activity.startTime} according to the available hours.${intervals.length ? ` Opens ${intervals.map((hours) => `${hours.opens}–${hours.closes}`).join(", ")}.` : " No opening hours are listed for this day."}`,
+          });
+        else if (end > minutes(window.closes))
+          result.push({
+            code: "hours",
+            dayId: day.id,
+            activityId: activity.id,
+            message: `${activity.name} closes at ${window.closes}, leaving ${durationLabel(minutes(window.closes) - start)} for your ${durationLabel(activity.duration)} visit.`,
           });
       }
     }
@@ -130,13 +202,62 @@ export function warnings(trip: Itinerary, routes: RouteLeg[] = []): Warning[] {
 export function reflowDay(
   activities: Activity[],
   start = activities[0]?.startTime ?? "09:00",
+  routes: RouteLeg[] = [],
+  transport?: TripInput["transport"],
 ): Activity[] {
   let cursor = minutes(start);
-  return activities.map((activity) => {
+  return activities.map((activity, index) => {
     const changed = { ...activity, startTime: clock(cursor) };
-    cursor += activity.duration + 20;
+    const next = activities[index + 1];
+    const leg =
+      next && routes.find((route) => route.fromId === activity.id && route.toId === next.id);
+    let travel = leg?.minutes ?? 0;
+    if (!leg && transport && activity.location && next?.location) {
+      const a = activity.location;
+      const b = next.location;
+      const rad = Math.PI / 180;
+      const arc =
+        Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 +
+        Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lng - a.lng) * rad) / 2) ** 2;
+      const meters = 6371000 * 2 * Math.atan2(Math.sqrt(arc), Math.sqrt(Math.max(0, 1 - arc)));
+      travel = Math.ceil(
+        (meters * 1.3) / { walk: 75, bicycle: 200, drive: 500, transit: 300 }[transport],
+      );
+    }
+    cursor += activity.duration + Math.max(20, travel);
     return changed;
   });
+}
+
+export function reorderWarnings(
+  current: Itinerary,
+  proposed: Itinerary,
+  dayId: string,
+  routes: RouteLeg[] = [],
+) {
+  const before = current.days.find((day) => day.id === dayId)!;
+  const after = proposed.days.find((day) => day.id === dayId)!;
+  const affected = new Set(
+    after.activities
+      .filter((activity, index) => {
+        const oldIndex = before.activities.findIndex((old) => old.id === activity.id);
+        const old = before.activities[oldIndex];
+        return (
+          !old ||
+          old.startTime !== activity.startTime ||
+          old.duration !== activity.duration ||
+          before.activities[oldIndex + 1]?.id !== after.activities[index + 1]?.id
+        );
+      })
+      .map((activity) => activity.id),
+  );
+  return warnings(proposed, routes).filter(
+    (issue) =>
+      issue.dayId === dayId &&
+      issue.activityId &&
+      affected.has(issue.activityId) &&
+      ["closed", "hours", "overlap", "travel"].includes(issue.code),
+  );
 }
 
 export function mergeProposal(

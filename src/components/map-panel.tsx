@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { MapPin, Plus, Minus, LocateFixed, Footprints, Clock3 } from "lucide-react";
 import { type Activity, type RouteResult, type TripInput } from "@/lib/domain/schema";
@@ -161,11 +161,20 @@ export function MapPanel({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
+  const displayedRoutes = useRef(new Map<string, RouteResult>());
   const signature = JSON.stringify({
     activities: activities.map((activity) => ({ id: activity.id, location: activity.location })),
     mode,
   });
   useEffect(() => {
+    const displayed = displayedRoutes.current.get(signature);
+    if (displayed) {
+      setRoute(displayed);
+      onRoute(displayed);
+      setError("");
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     let active = true;
     setRoute(null);
@@ -181,6 +190,11 @@ export function MapPanel({
       })
         .then((value) => {
           if (active) {
+            if (value.status !== "unavailable") {
+              if (displayedRoutes.current.size >= 20)
+                displayedRoutes.current.delete(displayedRoutes.current.keys().next().value!);
+              displayedRoutes.current.set(signature, value);
+            }
             setRoute(value);
             onRoute(value);
           }

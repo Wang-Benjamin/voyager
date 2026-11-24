@@ -96,6 +96,21 @@ export const hoursSchema = z.object({
   opens: timeSchema,
   closes: timeSchema,
 });
+export const costRangeSchema = z
+  .object({
+    min: z.number().int().nonnegative().max(1000000000),
+    max: z.number().int().nonnegative().max(1000000000).nullable(),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+  })
+  .strict()
+  .refine((range) => range.max === null || range.max >= range.min, "Invalid cost range.");
+export const priceLevelSchema = z.enum([
+  "PRICE_LEVEL_FREE",
+  "PRICE_LEVEL_INEXPENSIVE",
+  "PRICE_LEVEL_MODERATE",
+  "PRICE_LEVEL_EXPENSIVE",
+  "PRICE_LEVEL_VERY_EXPENSIVE",
+]);
 export const activitySchema = z
   .object({
     id: z.string().min(1).max(100),
@@ -105,6 +120,8 @@ export const activitySchema = z
     startTime: timeSchema,
     duration: z.number().int().min(5).max(720),
     cost: z.number().int().nonnegative().max(1000000000).nullable(),
+    costRange: costRangeSchema.nullable().optional(),
+    priceLevel: priceLevelSchema.nullable().optional(),
     costBasis: z.enum(["person", "group"]),
     costStatus: z.enum(["estimated", "unknown", "source", "user"]),
     address: z.string().max(300),
@@ -202,6 +219,8 @@ export type PlaceCandidate = {
   location: Location | null;
   openingHours: string | null;
   hours: Activity["hours"];
+  costRange?: Activity["costRange"];
+  priceLevel?: Activity["priceLevel"];
   source: z.infer<typeof sourceSchema>;
   timezone?: string;
 };

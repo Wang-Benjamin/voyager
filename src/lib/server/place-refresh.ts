@@ -2,6 +2,7 @@ import "server-only";
 import type { Itinerary, PlaceCandidate } from "../domain/schema";
 import { googlePlace } from "./google-places";
 import { needsPlaceRefresh } from "../domain/place-storage";
+import { placePricing } from "./place-pricing";
 
 export async function refreshGooglePlaces<T extends Itinerary>(trip: T): Promise<T> {
   if (!needsPlaceRefresh(trip)) return trip;
@@ -48,6 +49,7 @@ export async function refreshGooglePlaces<T extends Itinerary>(trip: T): Promise
           openingHours: value.openingHours,
           hours: value.hours,
           sources: [value.source],
+          ...(activity.costStatus === "user" ? {} : placePricing(value)),
         };
       }),
     })),

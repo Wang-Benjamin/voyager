@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { useForm, Controller } from "react-hook-form";
+import { useForm, useWatch, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { MapPin } from "lucide-react";
@@ -12,7 +12,7 @@ import {
   type PlaceCandidate,
 } from "@/lib/domain/schema";
 import { api, readableError } from "@/lib/client/api";
-import { minorDigits, toMinor } from "@/lib/domain/itinerary";
+import { activityCostLabel, minorDigits, toMinor } from "@/lib/domain/itinerary";
 import { Modal, Field, Input, AppTextarea, AppSelect, Button, ErrorNotice } from "./ui";
 
 const schema = z
@@ -103,6 +103,9 @@ export function ActivityEditor({
       lng: activity?.location ? String(activity.location.lng) : "",
     },
   });
+  const enteredCost = useWatch({ control, name: "cost" });
+  const reportedRange = resolved?.costRange ?? (!resolved ? activity?.costRange : null);
+  const keepReportedPrice = Boolean(reportedRange && enteredCost === "");
   useEffect(() => () => resolver.current?.abort(), []);
   function clearLocation() {
     resolver.current?.abort();
@@ -172,6 +175,8 @@ export function ActivityEditor({
       startTime: values.startTime,
       duration: values.duration,
       cost,
+      costRange: cost === null && !identityChanged ? (activity?.costRange ?? null) : null,
+      priceLevel: identityChanged ? null : (activity?.priceLevel ?? null),
       costBasis: values.costBasis,
       costStatus:
         cost === null
@@ -198,6 +203,26 @@ export function ActivityEditor({
       updated.hours = resolved.hours;
       updated.openingHours = resolved.openingHours;
       updated.sources = [resolved.source];
+      if (cost === null) {
+        updated.costRange = resolved.costRange ?? null;
+        updated.priceLevel = resolved.priceLevel ?? null;
+        updated.costBasis = "person";
+        updated.cost = !resolved.costRange && resolved.priceLevel === "PRICE_LEVEL_FREE" ? 0 : null;
+        updated.costStatus = updated.costRange || updated.cost === 0 ? "source" : "unknown";
+      }
+    }
+    if (updated.costRange) {
+      updated.costBasis = resolved ? "person" : (activity?.costBasis ?? "person");
+      updated.costStatus = "source";
+    }
+    if (
+      !resolved &&
+      identityChanged &&
+      activity?.costStatus === "source" &&
+      cost === activity.cost
+    ) {
+      updated.cost = null;
+      updated.costStatus = "unknown";
     }
     try {
       await onSave(updated, values.dayId);
@@ -271,7 +296,12 @@ export function ActivityEditor({
               {...register("startTime")}
             />
           </Field>
-          <Field id="activity-duration" label="Duration (minutes)" error={errors.duration?.message}>
+          <Field
+            id="activity-duration"
+            label="Duration (minutes)"
+            error={errors.duration?.message}
+            hint="Planned visit time; adjust to your pace."
+          >
             <Input
               id="activity-duration"
               type="number"
@@ -288,7 +318,11 @@ export function ActivityEditor({
             id="activity-cost"
             label={`Cost (${trip.input.currency})`}
             error={errors.cost?.message}
-            hint="Leave blank if unknown."
+            hint={
+              reportedRange
+                ? "Leave blank to keep the reported range, or enter a fixed cost to replace it."
+                : "Enter a known ticket price or estimate. Leave blank if unavailable."
+            }
           >
             <Input
               id="activity-cost"
@@ -310,6 +344,7 @@ export function ActivityEditor({
                   label="Cost applies to"
                   value={field.value}
                   onChange={field.onChange}
+                  disabled={keepReportedPrice}
                   options={[
                     { value: "person", label: "Per person" },
                     { value: "group", label: "Whole group" },
@@ -319,6 +354,21 @@ export function ActivityEditor({
             />
           </Field>
         </div>
+        {reportedRange ? (
+          <p className="field-hint">
+            Reported price:{" "}
+            {activityCostLabel(
+              {
+                cost: null,
+                costRange: reportedRange,
+                costBasis: "person",
+                costStatus: "source",
+              },
+              trip.input.travelers,
+              trip.input.currency,
+            )}
+          </p>
+        ) : null}
         <Field id="activity-description" label="Description" error={errors.description?.message}>
           <AppTextarea id="activity-description" rows={3} {...register("description")} />
         </Field>

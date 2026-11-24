@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import { Clock3, MapPin, ExternalLink, Star, Pencil } from "lucide-react";
 import { type Activity, type Itinerary } from "@/lib/domain/schema";
-import { activityCost, durationLabel, money } from "@/lib/domain/itinerary";
+import { activityCostLabel, durationLabel, moneyRange } from "@/lib/domain/itinerary";
 import { type PlaceDetails } from "@/lib/server/google";
 import { api, ApiError, readableError } from "@/lib/client/api";
 import { Modal, Button, ErrorNotice, Spinner } from "./ui";
@@ -61,7 +61,6 @@ export function ActivityDetails({
     }; /* The resolved place ID is reused only inside this open dialog. */
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activity.id, reviews, retry]);
-  const cost = activityCost(activity, trip.input.travelers);
   return (
     <Modal title={activity.name} onClose={onClose}>
       <div className="activity-detail-body">
@@ -69,18 +68,31 @@ export function ActivityDetails({
         <div className="detail-facts">
           <span>
             <Clock3 size={17} />
-            {activity.startTime} · {durationLabel(activity.duration)}
+            {activity.startTime} · {durationLabel(activity.duration)} planned visit
           </span>
-          <span>
-            {cost === null
-              ? "Cost unknown"
-              : `${money(cost, trip.input.currency)} ${activity.costStatus === "estimated" ? "estimated " : ""}for the group`}
-          </span>
+          <span>{activityCostLabel(activity, trip.input.travelers, trip.input.currency)}</span>
           <span>
             <MapPin size={17} />
             {activity.address || "Location needs verification"}
           </span>
         </div>
+        {activity.costRange ? (
+          <p className="field-hint">
+            {moneyRange(
+              activity.costRange.min,
+              activity.costRange.max,
+              activity.costRange.currency,
+            )}{" "}
+            {activity.costRange.currency} per {activity.costBasis === "person" ? "person" : "group"}
+            . Reported price estimate; actual spending and ticket prices may vary.
+            {activity.costRange.currency !== trip.input.currency
+              ? " Excluded from the trip total because its currency differs from your budget."
+              : ""}
+          </p>
+        ) : null}
+        <p className="field-hint">
+          Visit time is planned, not a verified time needed at the venue. Adjust it to your pace.
+        </p>
         {activity.sources.length ? (
           <div className="source-links">
             {activity.sources.map((source) =>

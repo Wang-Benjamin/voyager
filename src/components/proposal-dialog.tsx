@@ -1,7 +1,8 @@
 "use client";
 import { ArrowRight, Check } from "lucide-react";
 import { type Itinerary } from "@/lib/domain/schema";
-import { totals, money, warnings } from "@/lib/domain/itinerary";
+import { totals, moneyRange, warnings, reorderWarnings } from "@/lib/domain/itinerary";
+import { type Warning } from "@/lib/domain/schema";
 import { Modal, Button, ErrorNotice } from "./ui";
 
 export function ProposalDialog({
@@ -14,6 +15,7 @@ export function ProposalDialog({
   busy,
   error,
   manual,
+  scheduleIssues,
 }: {
   current: Itinerary;
   proposed: Itinerary;
@@ -24,12 +26,13 @@ export function ProposalDialog({
   busy: boolean;
   error?: string;
   manual?: boolean;
+  scheduleIssues?: Warning[];
 }) {
   const before = totals(current);
   const after = totals(proposed);
-  const issues = warnings(proposed).filter(
-    (warning) => !warning.dayId || dayIds.includes(warning.dayId),
-  );
+  const issues = manual
+    ? (scheduleIssues ?? dayIds.flatMap((id) => reorderWarnings(current, proposed, id)))
+    : warnings(proposed).filter((warning) => !warning.dayId || dayIds.includes(warning.dayId));
   return (
     <Modal
       title={manual ? "Review the new order" : "Review itinerary changes"}
@@ -39,14 +42,22 @@ export function ProposalDialog({
       wide
     >
       {error ? <ErrorNotice message={error} /> : null}
-      <div className="proposal-cost">
-        <span>Trip estimate</span>
-        <span>
-          {money(before.total, current.input.currency)}
-          <ArrowRight size={16} />
-          <strong>{money(after.total, current.input.currency)}</strong>
-        </span>
-      </div>
+      {!manual ? (
+        <div className="proposal-cost">
+          <span>Trip estimate</span>
+          <span>
+            {before.known
+              ? moneyRange(before.total, before.totalMax, current.input.currency)
+              : "Not available"}
+            <ArrowRight size={16} />
+            <strong>
+              {after.known
+                ? moneyRange(after.total, after.totalMax, current.input.currency)
+                : "Not available"}
+            </strong>
+          </span>
+        </div>
+      ) : null}
       <div className="proposal-days">
         {proposed.days
           .filter((day) => dayIds.includes(day.id))
@@ -84,7 +95,7 @@ export function ProposalDialog({
         <div className="warning-summary">
           <h4>Keep in mind</h4>
           <ul>
-            {issues.slice(0, 5).map((issue, index) => (
+            {issues.map((issue, index) => (
               <li key={index}>{issue.message}</li>
             ))}
           </ul>

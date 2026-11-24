@@ -14,6 +14,11 @@ export function googleReferences<T extends Itinerary>(trip: T): T {
           location: null,
           openingHours: null,
           hours: null,
+          costRange: null,
+          priceLevel: null,
+          ...(activity.costStatus === "source"
+            ? { cost: null, costStatus: "unknown" as const }
+            : {}),
           sources: activity.sources.map((source) =>
             source.provider === "google" ? { ...source, url: null } : source,
           ),

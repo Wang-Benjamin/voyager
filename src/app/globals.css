@@ -1322,11 +1322,13 @@ input[type="checkbox"] {
   align-items: center;
   gap: 24px;
   flex-shrink: 0;
+  max-width: 100%;
 }
 .budget-overview > div {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 .budget-overview > div + div {
   border-left: 1px solid var(--border);
@@ -1344,9 +1346,10 @@ input[type="checkbox"] {
   font-weight: 500;
   color: var(--ink);
   line-height: 1.5;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .budget-overview strong small {
+  display: inline-block;
   font-size: 13px;
   color: var(--muted);
   font-family: var(--font-body);
@@ -2708,6 +2711,8 @@ input[type="checkbox"] {
   }
   .budget-overview {
     width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
     justify-content: flex-start;
     gap: 24px;
   }

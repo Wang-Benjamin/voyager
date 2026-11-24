@@ -25,6 +25,7 @@ import {
   type Plan,
   type RevisionResult,
   type RouteResult,
+  type Warning,
   itinerarySchema,
 } from "@/lib/domain/schema";
 import {
@@ -35,6 +36,8 @@ import {
   warnings,
   mergeProposal,
   reflowDay,
+  reorderWarnings,
+  moneyRange,
 } from "@/lib/domain/itinerary";
 import { api, ApiError, readableError } from "@/lib/client/api";
 import { useSession, useNotify } from "./providers";
@@ -61,7 +64,10 @@ const SharingDialog = dynamic(
   { loading: () => null },
 );
 
-type Proposal = Extract<RevisionResult, { kind: "proposal" }> & { manual?: boolean };
+type Proposal = Extract<RevisionResult, { kind: "proposal" }> & {
+  manual?: boolean;
+  scheduleIssues?: Warning[];
+};
 type Pending = { itinerary: Itinerary; expectedRevision: number; mutationId: string };
 const DRAFT_KEY = "voyager:draft:v1";
 const PENDING_KEY = "voyager:pending:v1";
@@ -460,19 +466,27 @@ export function TripWorkspace({
               activities: reflowDay(
                 arrayMove(item.activities, from, to),
                 item.activities[0]?.startTime,
+                route?.legs,
+                trip.input.transport,
               ),
             }
           : item,
       ),
     };
+    const scheduleIssues = reorderWarnings(trip, next, day.id, route?.legs);
+    if (!scheduleIssues.length) {
+      void commit(next).catch((error) => setError(readableError(error)));
+      return;
+    }
     setProposal({
       kind: "proposal",
       proposal: next,
       dayIds: [day.id],
       baseRevision: trip.revision,
       summary:
-        "Start times include a 20-minute gap between activities. Review the new schedule before saving.",
+        "This order has a scheduling conflict. Check the affected visits before applying it. Travel gaps use available route times, with at least 20 minutes between stops.",
       manual: true,
+      scheduleIssues,
     });
     setProposalError("");
   }
@@ -668,14 +682,25 @@ export function TripWorkspace({
           <div>
             <Wallet size={19} />
             <span>
-              Day estimate<strong>{money(cost.days[dayIndex] ?? 0, trip.input.currency)}</strong>
+              {cost.estimates[dayIndex]?.unknown ? "Known day costs" : "Day estimate"}
+              <strong>
+                {cost.estimates[dayIndex]?.known
+                  ? moneyRange(
+                      cost.days[dayIndex] ?? 0,
+                      cost.daysMax[dayIndex] ?? null,
+                      trip.input.currency,
+                    )
+                  : "Not available"}
+              </strong>
             </span>
           </div>
           <div>
             <span>
               {cost.unknown ? "Known trip costs / group budget" : "Trip estimate / group budget"}
               <strong className={cost.total > cost.budget ? "danger-text" : ""}>
-                {money(cost.total, trip.input.currency)}
+                {cost.known
+                  ? moneyRange(cost.total, cost.totalMax, trip.input.currency)
+                  : "Not available"}
                 <small> / {money(cost.budget, trip.input.currency)}</small>
               </strong>
             </span>
@@ -850,6 +875,7 @@ export function TripWorkspace({
           dayIds={proposal.dayIds}
           summary={proposal.summary}
           manual={proposal.manual}
+          scheduleIssues={proposal.scheduleIssues}
           error={proposalError}
           onClose={() => setProposal(null)}
           onAccept={() => void acceptProposal()}

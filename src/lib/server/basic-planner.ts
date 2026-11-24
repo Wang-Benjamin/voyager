@@ -91,7 +91,7 @@ export function basicPlan(input: TripInput, candidates: PlaceCandidate[]): Model
     days,
     limitations: [
       "This basic itinerary was assembled from retrieved places because AI planning was unavailable. Free-text requests have not been interpreted; review dietary, accessibility and other requirements before using it.",
-      "Costs are unknown, so the budget has not been verified. Suggested visit and travel times are estimates. Verify opening hours and availability before traveling.",
+      "Some costs may be unavailable, so the budget has not been verified. Suggested visit and travel times are estimates. Verify opening hours and availability before traveling.",
       ...(repeated ? ["Some places repeat because the available place list is limited."] : []),
     ],
   };

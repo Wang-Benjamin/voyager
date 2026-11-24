@@ -701,16 +701,128 @@ test("keyboard controls and dialog focus restore correctly", async ({ page }) =>
   await expect(mode).toContainText("Transit");
   await expect(mode).toBeFocused();
 });
-test("reordering previews a schedule before applying it", async ({ page }) => {
+test("valid reorders apply immediately without place or AI lookups, and reuse displayed routes", async ({
+  page,
+}) => {
   await sample(page);
+  await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
+  const lookups: string[] = [];
+  page.on("request", (request) => {
+    if (/\/api\/(places\/|planner\/)/.test(request.url())) lookups.push(request.url());
+  });
   await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
   await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
-  await expect(page.getByRole("dialog")).toContainText("Review the new order");
-  await page.getByRole("button", { name: "Apply changes", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Jerónimos Monastery",
   );
   await expect(page.locator(".timeline-item .activity-time").first()).toHaveText("09:00");
+  expect(lookups).toEqual([]);
+  let routeCalls = 0;
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/routes")) routeCalls++;
+  });
+  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Move up", exact: true }).click();
+  await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
+    "Pastéis de Belém",
+  );
+  await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
+  expect(routeCalls).toBe(0);
+});
+test("reorders warn only about scheduling conflicts and preserve the current order on cancel", async ({
+  page,
+}) => {
+  await page.route("**/api/planner/generate", async (route) => {
+    const trip = makeDemoTrip(route.request().postDataJSON())!;
+    trip.days[0].activities[1].hours = [
+      {
+        weekday: new Date(`${trip.days[0].date}T12:00:00Z`).getUTCDay(),
+        opens: "10:00",
+        closes: "18:00",
+      },
+    ];
+    trip.days.flatMap((day) => day.activities).forEach((activity) => (activity.cost = null));
+    await route.fulfill({
+      contentType: "application/x-ndjson",
+      body: JSON.stringify({ type: "result", itinerary: trip }) + "\n",
+    });
+  });
+  await sample(page);
+  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Jerónimos Monastery is closed at 09:00");
+  await expect(dialog).not.toContainText("no cost estimate");
+  await expect(dialog).not.toContainText("Trip estimate");
+  await expect(dialog).toHaveCSS("opacity", "1");
+  await page.screenshot({ path: "/tmp/voyager-reorder-conflict.png" });
+  await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+  await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
+    "Pastéis de Belém",
+  );
+  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
+  await page.getByRole("button", { name: "Apply changes", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
+    "Jerónimos Monastery",
+  );
+});
+test("reported price ranges show group costs, persist through edits, and allow fixed ticket costs", async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on("pageerror", (error) => consoleErrors.push(error.message));
+  await page.route("**/api/planner/generate", async (route) => {
+    const trip = makeDemoTrip(route.request().postDataJSON())!;
+    trip.input.currency = "USD";
+    trip.days
+      .flatMap((day) => day.activities)
+      .forEach((activity) => {
+        activity.cost = null;
+      });
+    Object.assign(trip.days[0].activities[0], {
+      costRange: { min: 2000, max: 3000, currency: "USD" },
+      costStatus: "source",
+      costBasis: "person",
+    });
+    Object.assign(trip.days[0].activities[1], {
+      cost: 2500,
+      costStatus: "user",
+      costBasis: "person",
+    });
+    await route.fulfill({
+      contentType: "application/x-ndjson",
+      body: JSON.stringify({ type: "result", itinerary: trip }) + "\n",
+    });
+  });
+  await sample(page);
+  await expect(page).toHaveTitle("Lisbon, at your pace · Voyager");
+  const first = page.locator(".timeline-item").first();
+  await expect(first).toContainText("$40.00–$60.00 est. · group of 2");
+  await expect(page.locator(".budget-overview")).toContainText("$90.00–$110.00");
+  await expect(first).toContainText("planned");
+  await page.screenshot({ path: "/tmp/voyager-price-ranges-desktop.png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: "/tmp/voyager-price-ranges-mobile.png", fullPage: true });
+  expect(
+    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
+      .violations,
+  ).toEqual([]);
+  await page.getByRole("button", { name: "Pastéis de Belém", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("$20.00–$30.00 USD per person");
+  await page.getByRole("button", { name: "Edit activity", exact: true }).click();
+  await page.getByLabel("Duration (minutes)", { exact: true }).fill("90");
+  await page.getByRole("button", { name: "Save activity", exact: true }).click();
+  await expect(first).toContainText("$40.00–$60.00 est. · group of 2");
+  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Edit or move", exact: true }).click();
+  await page.getByLabel("Cost (USD)", { exact: true }).fill("25");
+  await page.getByRole("button", { name: "Save activity", exact: true }).click();
+  await expect(first).toContainText("$50.00 · group of 2");
+  expect(consoleErrors).toEqual([]);
 });
 test("account changes update the initial avatar and verify the current password", async ({
   page,
@@ -763,7 +875,7 @@ test("Google stops keep canonical identity, attribution and reference-only draft
   await sample(page);
   await expect(
     page.locator(".timeline-item").first().getByText("Google Maps", { exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await expect
     .poll(() => page.evaluate(() => sessionStorage.getItem("voyager:draft:v1")))
     .toContain("Saved Google place");

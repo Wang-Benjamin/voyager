@@ -11,6 +11,7 @@ import {
   providerJson,
 } from "./http";
 import { consumeQuota } from "./quotas";
+import { googlePricing } from "./place-pricing";
 
 const point = z.object({
   latitude: z.number().min(-90).max(90),
@@ -27,6 +28,8 @@ const place = z.object({
   formattedAddress: z.string().optional(),
   location: point,
   businessStatus: z.string().optional(),
+  priceRange: z.unknown().optional(),
+  priceLevel: z.unknown().optional(),
   regularOpeningHours: z
     .object({
       periods: z
@@ -37,7 +40,7 @@ const place = z.object({
     .optional(),
 });
 const fields =
-  "id,displayName,formattedAddress,location,businessStatus,regularOpeningHours.periods";
+  "id,displayName,formattedAddress,location,businessStatus,regularOpeningHours.periods,priceRange,priceLevel";
 const queries: Record<Activity["category"], string> = {
   sightseeing: "tourist attractions",
   museum: "museums",
@@ -153,6 +156,7 @@ function candidate(value: z.infer<typeof place>, category: Activity["category"])
     location: { lat: value.location.latitude, lng: value.location.longitude },
     hours: hours(value),
     openingHours: null,
+    ...googlePricing(value),
     source: {
       provider: "google",
       id: value.id,

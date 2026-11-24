@@ -1,4 +1,5 @@
 import "server-only";
+import { placePricing } from "./place-pricing";
 import { z } from "zod";
 import { makeDemoTrip, reviseDemo } from "../domain/demo";
 import { minorDigits, toMinor } from "../domain/itinerary";
@@ -456,6 +457,7 @@ function hydrate(
           costBasis: item.costBasis,
           costStatus:
             item.cost === null || candidate.source.provider === "google" ? "unknown" : "estimated",
+          ...(candidate.source.provider === "google" ? placePricing(candidate) : {}),
           address: candidate.address,
           location: candidate.location,
           placeId: candidate.id,

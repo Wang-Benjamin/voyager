@@ -36,7 +36,7 @@ import {
   Footprints,
 } from "lucide-react";
 import { type Activity, type Itinerary, type RouteLeg, type TripDay } from "@/lib/domain/schema";
-import { activityCost, durationLabel, localDate, money } from "@/lib/domain/itinerary";
+import { activityCostLabel, durationLabel, localDate } from "@/lib/domain/itinerary";
 import { Button } from "./ui";
 
 const categoryIcons = {
@@ -75,7 +75,6 @@ type Props = {
 function ActivityRow({ activity, index, ...props }: Props & { activity: Activity; index: number }) {
   const sortable = useSortable({ id: activity.id, disabled: !props.editable || props.busy });
   const Icon = categoryIcons[activity.category];
-  const price = activityCost(activity, props.trip.input.travelers);
   return (
     <li
       ref={sortable.setNodeRef}
@@ -166,21 +165,13 @@ function ActivityRow({ activity, index, ...props }: Props & { activity: Activity
         {activity.description ? (
           <p className="activity-description">{activity.description}</p>
         ) : null}
-        {activity.sources.some((source) => source.provider === "google") ? (
-          <span className="google-attribution" translate="no">
-            Google Maps
-          </span>
-        ) : null}
         <div className="activity-metadata">
           <span>
             <Clock3 size={14} />
-            {durationLabel(activity.duration)}
+            {durationLabel(activity.duration)} planned
           </span>
           <span>
-            {price === null
-              ? "Cost unknown"
-              : `${money(price, props.trip.input.currency)}${activity.costStatus === "estimated" ? " est." : ""}`}
-            <span className="sr-only"> for the group</span>
+            {activityCostLabel(activity, props.trip.input.travelers, props.trip.input.currency)}
           </span>
           {!activity.location ? (
             <span className="location-unverified">

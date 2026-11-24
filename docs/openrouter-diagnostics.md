@@ -16,7 +16,7 @@ Each batch covers at most three dates. Output ceilings reserve concise JSON spac
 
 All work shares the same 90-second model deadline, 20-second first-answer deadline per attempt and 15-second idle deadline. Every outbound inference attempt atomically reserves daily and rolling-minute capacity (defaults 40/day and 16/60 seconds). There is no unbounded retry loop. Cancellation and insufficient time prevent more attempts.
 
-Generation can return `generationMethod: "basic"` when AI is unavailable. This is an explicitly labelled complete itinerary assembled from retrieved places, with unknown costs and review requirements for unprocessed free-text constraints. It is not proof of AI recovery. Revisions preserve the existing itinerary on failure. `planning_basic_fallback` and overall `outcome: "basic_fallback"` distinguish this path from model success.
+Generation can return `generationMethod: "basic"` when AI is unavailable. This is an explicitly labelled complete itinerary assembled from retrieved places, with available source prices (otherwise unknown) and review requirements for unprocessed free-text constraints. It is not proof of AI recovery. Revisions preserve the existing itinerary on failure. `planning_basic_fallback` and overall `outcome: "basic_fallback"` distinguish this path from model success.
 
 ## What the repeated failures established
 

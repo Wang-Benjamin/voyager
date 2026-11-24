@@ -35,6 +35,45 @@ function googleTrip() {
   return trip;
 }
 describe("Google references and refreshed presentation", () => {
+  it("does not persist Google prices and preserves user-entered fixed ticket costs", async () => {
+    const trip = googleTrip();
+    const [meal, ticket] = trip.days[0].activities;
+    Object.assign(meal, {
+      cost: null,
+      costRange: { min: 2000, max: 3000, currency: "USD" },
+      priceLevel: "PRICE_LEVEL_MODERATE",
+      costStatus: "source",
+    });
+    Object.assign(ticket, { cost: 2500, costStatus: "user" });
+    const stored = googleReferences(trip);
+    expect(stored.days[0].activities[0]).toMatchObject({
+      costRange: null,
+      priceLevel: null,
+      cost: null,
+    });
+    expect(stored.days[0].activities[1]).toMatchObject({ cost: 2500, costStatus: "user" });
+    vi.mocked(googlePlace).mockResolvedValue({
+      id: "canonical-id",
+      googlePlaceId: "canonical-id",
+      name: "Current",
+      address: "Current",
+      location: null,
+      category: "other",
+      openingHours: null,
+      hours: null,
+      costRange: { min: 2000, max: 3000, currency: "USD" },
+      source: meal.sources[0],
+    });
+    const refreshed = await refreshGooglePlaces(stored);
+    expect(googlePlace).toHaveBeenCalledOnce();
+    expect(refreshed.days[0].activities[0]).toMatchObject({
+      costRange: { min: 2000, max: 3000, currency: "USD" },
+      costStatus: "source",
+    });
+    expect(refreshed.days[0].activities[1]).toMatchObject({ cost: 2500, costStatus: "user" });
+    await refreshGooglePlaces(refreshed);
+    expect(googlePlace).toHaveBeenCalledOnce();
+  });
   it("saves IDs and schedules without persisting Google names, addresses, coordinates or hours", async () => {
     const trip = googleTrip();
     const directory = await mkdtemp(join(tmpdir(), "voyager-google-"));

@@ -14,6 +14,11 @@ const fact = (id: string, name = id) => ({
   regularOpeningHours: {
     periods: [{ open: { day: 1, hour: 17, minute: 30 }, close: { day: 1, hour: 22 } }],
   },
+  priceRange: {
+    startPrice: { currencyCode: "USD", units: "20" },
+    endPrice: { currencyCode: "USD", units: "30" },
+  },
+  priceLevel: "PRICE_LEVEL_MODERATE",
 });
 beforeEach(() => {
   vi.stubGlobal("fetch", request);
@@ -90,6 +95,7 @@ describe("Google source identity", () => {
       googlePlaceId: "temple",
       source: { provider: "google" },
       hours: [{ weekday: 1, opens: "17:30", closes: "22:00" }],
+      costRange: { min: 2000, max: 3000, currency: "USD" },
     });
     expect(
       request.mock.calls.every(([url]) => new URL(String(url)).hostname.endsWith("googleapis.com")),
@@ -107,6 +113,10 @@ describe("Google source identity", () => {
       source: { provider: "google" },
     });
     expect(request).toHaveBeenCalledOnce();
+    const mask = new Headers(request.mock.calls[0][1]!.headers).get("X-Goog-FieldMask");
+    expect(mask).toContain("places.regularOpeningHours.periods");
+    expect(mask).toContain("places.priceRange");
+    expect(mask).not.toContain("reviews");
   });
   it("does not fall back on configuration errors or no matches", async () => {
     request.mockResolvedValueOnce(Response.json({ error: { code: 403 } }, { status: 403 }));
