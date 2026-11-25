@@ -704,31 +704,50 @@ test("keyboard controls and dialog focus restore correctly", async ({ page }) =>
 test("valid reorders apply immediately without place or AI lookups, and reuse displayed routes", async ({
   page,
 }) => {
+  await page.clock.install();
+  const routeOrders: string[][] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/routes") {
+      const body = request.postDataJSON() as { activities: { id: string }[] };
+      routeOrders.push(body.activities.map((activity) => activity.id));
+    }
+  });
   await sample(page);
   await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
+  expect(routeOrders).toHaveLength(1);
+  const originalOrder = routeOrders[0];
+  const movedOrder = [originalOrder[1], originalOrder[0], ...originalOrder.slice(2)];
   const lookups: string[] = [];
   page.on("request", (request) => {
     if (/\/api\/(places\/|planner\/)/.test(request.url())) lookups.push(request.url());
   });
   await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
+  const movedRoute = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/routes" &&
+      response.request().postDataJSON().activities[0].id === movedOrder[0],
+  );
   await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Jerónimos Monastery",
   );
   await expect(page.locator(".timeline-item .activity-time").first()).toHaveText("09:00");
-  expect(lookups).toEqual([]);
-  let routeCalls = 0;
-  page.on("request", (request) => {
-    if (request.url().endsWith("/api/routes")) routeCalls++;
-  });
+  // Finish the changed order's debounced request before testing the cached return.
+  await page.clock.runFor(500);
+  expect((await movedRoute).ok()).toBe(true);
+  await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
+  expect(routeOrders).toEqual([originalOrder, movedOrder]);
   await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
   await page.getByRole("menuitem", { name: "Move up", exact: true }).click();
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Pastéis de Belém",
   );
+  // A cache miss would dispatch another request after the 250 ms debounce.
+  await page.clock.runFor(500);
   await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
-  expect(routeCalls).toBe(0);
+  expect(routeOrders).toEqual([originalOrder, movedOrder]);
+  expect(lookups).toEqual([]);
 });
 test("reorders warn only about scheduling conflicts and preserve the current order on cancel", async ({
   page,
