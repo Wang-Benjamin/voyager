@@ -59,14 +59,12 @@ describe("review and apply scoped changes", () => {
       return {
         status: "live",
         path: [],
-        legs: stops
-          .slice(1)
-          .map((s, i) => ({
-            fromId: stops[i].id,
-            toId: s.id,
-            meters: replaced ? 700 : rotated ? 800 : 1000,
-            minutes: 2,
-          })),
+        legs: stops.slice(1).map((s, i) => ({
+          fromId: stops[i].id,
+          toId: s.id,
+          meters: replaced ? 700 : rotated ? 800 : 1000,
+          minutes: 2,
+        })),
       };
     });
     const history = ["Less walking on Day 1"];
