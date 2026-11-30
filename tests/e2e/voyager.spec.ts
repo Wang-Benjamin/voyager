@@ -470,18 +470,387 @@ test("AI review is scoped, discardable, and preserves unaffected days", async ({
   await sample(page);
   await page
     .getByLabel("What would you like to change?", { exact: true })
-    .fill("Make this day more relaxed with less walking");
+    .fill("Delay the first stop by 15 minutes");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("Current");
   await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+  await expect(page.locator(".timeline-item").first()).toContainText("09:00");
   await expect(page.locator(".timeline-item")).toHaveCount(4);
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: "Apply changes", exact: true }).click();
-  await expect(page.locator(".timeline-item")).toHaveCount(3);
+  await expect(page.locator(".timeline-item").first()).toContainText("09:15");
   await page.getByRole("button", { name: /^Day 2\b/ }).click();
+  await expect(page.locator(".timeline-item").first()).toContainText("09:00");
   await expect(page.locator(".timeline-item")).toHaveCount(4);
   await page.reload();
-  await expect(page.locator(".timeline-item")).toHaveCount(3);
+  await page.getByRole("button", { name: /^Day 1\b/ }).click();
+  await expect(page.locator(".timeline-item").first()).toContainText("09:15");
+});
+async function applyDelay(page: Page) {
+  await page
+    .getByLabel("What would you like to change?", { exact: true })
+    .fill("Delay the first stop by 15 minutes");
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  await page.getByRole("button", { name: "Apply changes", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+}
+async function previewDelay(page: Page) {
+  await sample(page);
+  await page
+    .getByLabel("What would you like to change?", { exact: true })
+    .fill("Delay the first stop by 15 minutes");
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("09:00 → 09:15");
+}
+test("two refinements apply and undo as one edit", async ({ page }) => {
+  await previewDelay(page);
+  const dialog = page.getByRole("dialog");
+  for (const expected of ["09:20", "09:25"]) {
+    await dialog.getByLabel("Refinement request").fill("Delay the first stop by 5 minutes");
+    await dialog.getByRole("button", { name: "Refine suggestion" }).click();
+    await expect(dialog).toContainText("09:00 → " + expected);
+    await expect(page.locator(".timeline-item").first()).toContainText("09:00");
+    await expect(page.getByRole("button", { name: "Undo LLM changes" })).toHaveCount(0);
+  }
+  await dialog.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.locator(".timeline-item").first()).toContainText("09:25");
+  await page.getByRole("button", { name: "Undo LLM changes" }).click();
+  await expect(page.locator(".timeline-item").first()).toContainText("09:00");
+  await expect(page.getByRole("button", { name: "Undo LLM changes" })).toHaveCount(0);
+});
+test("Chicago refinement previews compare with the original and undo restores all trip days", async ({
+  page,
+}) => {
+  const trip = makeDemoTrip(defaultTripInput())!;
+  trip.input.destination = "Chicago";
+  const day = trip.days[0];
+  const [a, lunch, park, b] = day.activities;
+  park.name = "Maggie Daley Park";
+  lunch.name = "The Dearborn";
+  lunch.startTime = "12:30";
+  lunch.keepPlaceAndTime = true;
+  const alternate = { ...park, id: "new-park", name: "Alternative park" };
+  const versions = [
+    [a, lunch, alternate, b],
+    [
+      { ...b, startTime: "09:00" },
+      lunch,
+      { ...a, startTime: "15:00" },
+      { ...park, startTime: "17:00" },
+    ],
+  ];
+  versions.push(versions[1].map((s, i) => (i ? s : { ...s, startTime: "09:05" })));
+  const notes = [
+    "Less walking on Day 1",
+    "Keep Maggie Daley Park",
+    "Delay the first stop by 5 minutes",
+  ];
+  await page.addInitScript(
+    (t) => sessionStorage.setItem("voyager:draft:v1", JSON.stringify(t)),
+    trip,
+  );
+  let round = 0;
+  await page.route("**/api/planner/revise", async (route) => {
+    const input = route.request().postDataJSON(),
+      i = round++;
+    expect(input.itinerary.days).toEqual(trip.days);
+    expect(input.feedback).toBe(notes[i]);
+    if (i) {
+      expect(input.refinement.history).toEqual(notes.slice(0, i));
+      expect(input.refinement.days[0].activities).toEqual(versions[i - 1]);
+      expect(input.refinement.conditions[day.id]).toMatchObject({
+        walking: true,
+        fixed: [lunch.id],
+      });
+    }
+    await route.fulfill({
+      json: {
+        kind: "proposal",
+        proposal: { ...trip, days: [{ ...day, activities: versions[i] }, ...trip.days.slice(1)] },
+        dayIds: [day.id],
+        baseRevision: trip.revision,
+        summary: "Review changes",
+        review: {
+          [day.id]: {
+            fixed: [lunch.id],
+            keptPlaces: i ? [park.id] : [],
+            replacements: i ? [] : [{ from: park.id, to: alternate.id }],
+            walking: {
+              beforeMeters: 3000,
+              afterMeters: i ? 2400 : 2100,
+              beforeMinutes: 6,
+              afterMinutes: 6,
+            },
+          },
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  await page.getByLabel("What would you like to change?", { exact: true }).fill(notes[0]);
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Alternative park");
+  for (const note of notes.slice(1)) {
+    await dialog.getByLabel("Refinement request").fill(note);
+    await dialog.getByRole("button", { name: "Refine suggestion" }).click();
+    await expect(dialog.getByLabel("Refinement request")).toHaveValue("");
+    await expect(dialog).toContainText("3,000 m → 2,400 m");
+    await expect(dialog).toContainText("Kept The Dearborn at 12:30");
+    await expect(dialog).not.toContainText("Alternative park");
+  }
+  const draftDays = () =>
+    page.evaluate(() => JSON.parse(sessionStorage.getItem("voyager:draft:v1")!).days);
+  expect(await draftDays()).toEqual(trip.days);
+  await dialog.getByRole("button", { name: "Apply changes" }).click();
+  await expect.poll(async () => (await draftDays())[0].activities).toEqual(versions[2]);
+  await page.getByRole("button", { name: "Undo LLM changes" }).click();
+  await expect.poll(draftDays).toEqual(trip.days);
+  await expect(page.getByRole("button", { name: "Undo LLM changes" })).toHaveCount(0);
+});
+test("failed refinement retains its preview and input until discarded", async ({ page }) => {
+  await previewDelay(page);
+  const snapshot = await page.evaluate(() => sessionStorage.getItem("voyager:draft:v1"));
+  expect(snapshot).toBeTruthy();
+  const dialog = page.getByRole("dialog");
+  await page.route("**/api/planner/revise", (r) => r.abort());
+  await dialog.getByLabel("Refinement request").fill("Move the park later");
+  await dialog.getByRole("button", { name: "Refine suggestion" }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(dialog).toContainText("09:00 → 09:15");
+  await expect(dialog.getByLabel("Refinement request")).toHaveValue("Move the park later");
+  await dialog.getByRole("button", { name: "Discard changes" }).click();
+  expect(await page.evaluate(() => sessionStorage.getItem("voyager:draft:v1"))).toEqual(snapshot);
+  await expect(page.locator(".timeline-item").first()).toContainText("09:00");
+  await expect(page.getByRole("button", { name: "Undo LLM changes" })).toHaveCount(0);
+});
+test("duplicate refinement submits once and a discarded response cannot reopen its preview", async ({
+  page,
+}) => {
+  await previewDelay(page);
+  let calls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const finished = new Promise<void>((resolve) => {
+    void page.route("**/api/planner/revise", async (route) => {
+      if (!route.request().postDataJSON().refinement) {
+        await route.continue();
+        return;
+      }
+      calls++;
+      await gate;
+      try {
+        await route.fulfill({ json: { kind: "clarification", message: "Outdated refinement" } });
+      } finally {
+        resolve();
+      }
+    });
+  });
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Refinement request").fill("Delay the first stop by 5 minutes");
+  await dialog.locator("form").evaluate((form) => {
+    if (!(form instanceof HTMLFormElement)) throw new Error("Missing refinement form");
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+  await expect.poll(() => calls).toBe(1);
+  await expect(dialog.getByRole("button", { name: "Apply changes" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Discard changes" }).click();
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  await expect(dialog).toBeVisible();
+  release();
+  await finished;
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog).toContainText("09:00 → 09:15");
+  expect(calls).toBe(1);
+});
+test("appointment lock survives reopening, AI undo and manual edits", async ({ page, context }) => {
+  await register(context, unique());
+  const plan = await saveFixture(context);
+  await page.goto("/trips/" + plan.id);
+  const row = page.locator(".timeline-item").nth(1);
+  const options = row.getByRole("button", { name: /Options for/ });
+  await applyDelay(page);
+  await options.click();
+  await page.getByRole("menuitem", { name: "Keep place and time", exact: true }).click();
+  await page.getByRole("button", { name: "Undo LLM changes" }).click();
+  await expect(page.getByRole("button", { name: "Undo LLM changes" })).toHaveCount(0);
+  await expect(row).toContainText("Place and time locked");
+  await page.reload();
+  await expect(row).toContainText("Place and time locked");
+  await options.click();
+  await page.getByRole("menuitem", { name: "Edit or move" }).click();
+  await page.getByLabel("Activity name", { exact: true }).fill("My appointment");
+  await page.getByRole("button", { name: "Save activity", exact: true }).click();
+  await expect(row).toContainText("My appointment");
+  await expect(row).toContainText("Place and time locked");
+  await options.click();
+  await page.getByRole("menuitem", { name: "Unlock place and time" }).click();
+  await applyDelay(page);
+  await page.reload();
+  await expect(row).toContainText("My appointment");
+  await expect(row).not.toContainText("Place and time locked");
+});
+test("Chicago revision comparisons fit a narrow dialog and explain missing estimates", async ({
+  page,
+}) => {
+  const trip = makeDemoTrip(defaultTripInput())!;
+  trip.input.destination = "Chicago";
+  trip.input.currency = "USD";
+  const day = trip.days[0];
+  const [gallery, lunch, park, museum] = day.activities;
+  gallery.name = "Gallery";
+  lunch.name = "The Dearborn";
+  lunch.startTime = "12:30";
+  park.name = "Park";
+  park.startTime = "15:00";
+  museum.name = "Museum";
+  museum.startTime = "17:00";
+  await page.addInitScript(
+    (t) => sessionStorage.setItem("voyager:draft:v1", JSON.stringify(t)),
+    trip,
+  );
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto("/");
+  const dialog = page.getByRole("dialog");
+  const review = async (feedback: string) => {
+    await page.getByLabel("What would you like to change?", { exact: true }).fill(feedback);
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  };
+  const replacement = { ...museum, id: "new-museum", name: "Design Museum" };
+  const updated = {
+    ...day,
+    activities: [
+      { ...park, startTime: gallery.startTime },
+      lunch,
+      { ...gallery, startTime: park.startTime },
+      replacement,
+    ],
+  };
+  await page.route("**/api/planner/revise", async (route) => {
+    const budget = route.request().postDataJSON().feedback.includes("budget");
+    await route.fulfill({
+      json: {
+        kind: "proposal",
+        proposal: { ...trip, days: [updated, ...trip.days.slice(1)] },
+        dayIds: [day.id],
+        baseRevision: trip.revision,
+        summary: "Review the selected day.",
+        review: {
+          [day.id]: {
+            replacements: [{ from: museum.id, to: replacement.id }],
+            ...(budget
+              ? {
+                  budget: {
+                    before: { min: 2000, max: 3000, unknown: 0 },
+                    after: { min: 0, max: null, unknown: 2 },
+                  },
+                }
+              : {
+                  walking: {
+                    beforeMeters: 5000,
+                    afterMeters: 4000,
+                    beforeMinutes: 6,
+                    afterMinutes: 6,
+                  },
+                  fixed: [lunch.id],
+                }),
+          },
+        },
+      },
+    });
+  });
+  await review("Less walking, but keep lunch at The Dearborn at 12:30");
+  await expect(dialog).toContainText("5,000 m → 4,000 m (−1,000 m)");
+  await expect(dialog).toContainText("6 min → 6 min (no change)");
+  await expect(dialog).toContainText("Kept The Dearborn at 12:30");
+  await expect(dialog.getByRole("row").filter({ hasText: "Design Museum" })).toContainText(
+    "Replaced",
+  );
+  await expect(dialog.getByRole("row").filter({ hasText: "Gallery" })).toContainText(
+    "Order changed",
+  );
+  expect(
+    await dialog.evaluate(
+      (el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth,
+    ),
+  ).toBe(true);
+  await dialog.getByText("Discard changes").click();
+  await review("Compare the budget");
+  await expect(dialog).toContainText("Day estimate (USD)");
+  await expect(dialog).toContainText("Total cost change unavailable");
+  await dialog.getByText("Discard changes").click();
+  await page.unroute("**/api/planner/revise");
+  await review("Delay the first stop by 15 minutes");
+  await expect(dialog).toContainText("09:00 → 09:15");
+  await expect(dialog).toContainText("Requested start met");
+});
+test("Undo LLM changes restores only the last apply and keeps a manual activity edit", async ({
+  page,
+}) => {
+  await sample(page);
+  const first = page.locator(".timeline-item").first();
+  const undo = page.getByRole("button", { name: "Undo LLM changes", exact: true });
+  await applyDelay(page);
+  await undo.click();
+  await expect(first).toContainText("09:00");
+  await applyDelay(page);
+  await applyDelay(page);
+  await expect(first).toContainText("09:30");
+  await page
+    .locator(".timeline-item")
+    .nth(1)
+    .getByRole("button", { name: /Options for/ })
+    .click();
+  await page.getByRole("menuitem", { name: "Edit or move", exact: true }).click();
+  await page.getByLabel("Activity name", { exact: true }).fill("My edited stop");
+  await page.getByRole("button", { name: "Save activity", exact: true }).click();
+  await undo.click();
+  await expect(first).toContainText("09:15");
+  await expect(page.getByRole("button", { name: "My edited stop", exact: true })).toBeVisible();
+  await expect(undo).toHaveCount(0);
+});
+test("Undo LLM changes uses saved mutations and belongs to one trip", async ({ page, context }) => {
+  await register(context, unique());
+  const first = await saveFixture(context),
+    second = await saveFixture(context);
+  const undo = page.getByRole("button", { name: "Undo LLM changes", exact: true });
+  await page.goto("/trips/" + first.id);
+  await applyDelay(page);
+  await page.route("**/api/plans/" + first.id, async (route) => {
+    if (route.request().method() === "PATCH") await route.abort();
+    else await route.continue();
+  });
+  await undo.click();
+  await expect(page.getByRole("button", { name: "Retry saving" })).toBeVisible();
+  await page.unroute("**/api/plans/" + first.id);
+  await page.getByRole("button", { name: "Retry saving" }).click();
+  await expect(undo).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator(".timeline-item").first()).toContainText("09:00");
+  await applyDelay(page);
+  await page.goto("/trips/" + second.id);
+  await expect(page.locator(".timeline-item").first()).toContainText("09:00");
+  await expect(undo).toHaveCount(0);
+  await page
+    .getByLabel("What would you like to change?", { exact: true })
+    .fill("Delay the first stop by 15 minutes");
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  await page.route("**/api/plans/" + second.id, (route) =>
+    route.request().method() === "PATCH" ? route.abort() : route.continue(),
+  );
+  await page.getByRole("button", { name: "Apply changes", exact: true }).click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+  await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+  await expect(undo).toHaveCount(0);
+  await page.unroute("**/api/plans/" + second.id);
+  await page.getByRole("button", { name: "Retry saving" }).click();
+  await expect(undo).toBeVisible();
+  await page.reload();
+  await expect(page.locator(".timeline-item").first()).toContainText("09:15");
+  await expect(undo).toHaveCount(0);
 });
 test("guest registration saves the same draft and renders an initial avatar", async ({ page }) => {
   await sample(page);

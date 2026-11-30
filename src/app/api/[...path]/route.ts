@@ -32,6 +32,7 @@ import {
   sharedPlan,
 } from "@/lib/server/plans";
 import { generateTrip, reviseTrip } from "@/lib/server/planner";
+import { refinementSchema } from "@/lib/domain/schema";
 import { resolvePlace } from "@/lib/server/places";
 import { googleDetails, googleRoute } from "@/lib/server/google";
 import { consumeQuota, ipKey } from "@/lib/server/quotas";
@@ -239,6 +240,7 @@ async function dispatch(
         itinerary: itinerarySchema,
         dayIds: z.array(id).min(1).max(14),
         feedback: z.string().trim().min(4, "Describe what you want to change.").max(1200),
+        refinement: refinementSchema.optional(),
       })
       .strict()
       .parse(await body(request));
@@ -261,6 +263,7 @@ async function dispatch(
     await consumeQuota(`revise_${user.uid}`, 5, "minute");
     return Response.json(
       await reviseTrip(input.itinerary, input.dayIds, input.feedback, {
+        refinement: input.refinement,
         signal: request.signal,
         requestId,
         privateValues: user.profile ? [user.profile.username, user.profile.email] : [],

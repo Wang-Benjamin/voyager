@@ -34,6 +34,7 @@ import {
   ShoppingBag,
   Camera,
   Footprints,
+  LockKeyhole,
 } from "lucide-react";
 import { type Activity, type Itinerary, type RouteLeg, type TripDay } from "@/lib/domain/schema";
 import { activityCostLabel, durationLabel, localDate } from "@/lib/domain/itinerary";
@@ -71,6 +72,7 @@ type Props = {
   onRemove: (activity: Activity) => void;
   onReorder: (from: number, to: number) => void;
   onReplace: (activity: Activity) => void;
+  onToggleLock: (activity: Activity) => void;
 };
 function ActivityRow({ activity, index, ...props }: Props & { activity: Activity; index: number }) {
   const sortable = useSortable({ id: activity.id, disabled: !props.editable || props.busy });
@@ -140,6 +142,14 @@ function ActivityRow({ activity, index, ...props }: Props & { activity: Activity
                     </Dropdown.Item>
                     <Dropdown.Item
                       className="dropdown-item"
+                      onSelect={() => props.onToggleLock(activity)}
+                    >
+                      <LockKeyhole size={15} />
+                      {activity.keepPlaceAndTime ? "Unlock place and time" : "Keep place and time"}
+                    </Dropdown.Item>
+                    <Dropdown.Item
+                      className="dropdown-item"
+                      disabled={activity.keepPlaceAndTime}
                       onSelect={() => props.onReplace(activity)}
                     >
                       <RefreshCw size={16} />
@@ -166,6 +176,12 @@ function ActivityRow({ activity, index, ...props }: Props & { activity: Activity
           <p className="activity-description">{activity.description}</p>
         ) : null}
         <div className="activity-metadata">
+          {activity.keepPlaceAndTime && (
+            <span>
+              <LockKeyhole size={14} />
+              Place and time locked
+            </span>
+          )}
           <span>
             <Clock3 size={14} />
             {durationLabel(activity.duration)} planned

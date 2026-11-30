@@ -1,5 +1,6 @@
 "use client";
 import { googleReferences, needsPlaceRefresh } from "@/lib/domain/place-storage";
+import { undoRevision, type RevisionUndo } from "@/lib/domain/undo-revision";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -27,6 +28,7 @@ import {
   type RouteResult,
   type Warning,
   itinerarySchema,
+  refinementContext,
 } from "@/lib/domain/schema";
 import {
   toItinerary,
@@ -35,6 +37,7 @@ import {
   localDate,
   warnings,
   mergeProposal,
+  checkAppointments,
   reflowDay,
   reorderWarnings,
   moneyRange,
@@ -65,6 +68,8 @@ const SharingDialog = dynamic(
 );
 
 type Proposal = Extract<RevisionResult, { kind: "proposal" }> & {
+  previewBase?: Itinerary;
+  requirements?: string[];
   manual?: boolean;
   scheduleIssues?: Warning[];
 };
@@ -98,6 +103,8 @@ export function TripWorkspace({
   const [selectedDays, setSelectedDays] = useState<string[]>([]);
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [proposalError, setProposalError] = useState("");
+  const [undo, setUndo] = useState<RevisionUndo | null>(null);
+  const pendingSuccess = useRef<{ id: string; done: (confirmed: Itinerary) => void } | null>(null);
   const [detail, setDetail] = useState<Activity | null>(null);
   const [editor, setEditor] = useState<{ activity?: Activity; dayId: string } | null>(null);
   const [remove, setRemove] = useState<Activity | null>(null);
@@ -269,6 +276,7 @@ export function TripWorkspace({
   }, [session.profile]);
 
   function keepPending(value: Pending | null) {
+    if (!value) pendingSuccess.current = null;
     setPending(value);
     try {
       if (value)
@@ -295,6 +303,8 @@ export function TripWorkspace({
       });
       setPlan(result.plan);
       setTrip(toItinerary(result.plan));
+      if (pendingSuccess.current?.id === value.mutationId)
+        pendingSuccess.current.done(toItinerary(result.plan));
       keepPending(null);
       setRemote(null);
       notify("Trip saved.");
@@ -311,7 +321,7 @@ export function TripWorkspace({
       setBusy(false);
     }
   }
-  async function commit(next: Itinerary) {
+  async function commit(next: Itinerary, onSuccess?: (confirmed: Itinerary) => void) {
     if (!editable) throw new Error("You no longer have permission to edit this trip.");
     if (latest.current.pending)
       throw new Error(
@@ -327,6 +337,7 @@ export function TripWorkspace({
         updatedAt: new Date().toISOString(),
       };
       setTrip(changed);
+      onSuccess?.(changed);
       notify("Draft updated.");
       return;
     }
@@ -336,6 +347,7 @@ export function TripWorkspace({
       mutationId: crypto.randomUUID(),
     };
     setTrip(clean);
+    pendingSuccess.current = onSuccess ? { id: value.mutationId, done: onSuccess } : null;
     keepPending(value);
     await sendPending(value);
   }
@@ -427,24 +439,102 @@ export function TripWorkspace({
           ),
         };
         result.summary = `Review an alternative to ${replace.name}. Other activities stay the same.`;
+        result.review = { [day.id]: { replacements: [{ from: replace.id, to: alternative.id }] } };
       }
       setProposalError("");
-      setProposal(result);
+      setProposal({
+        ...result,
+        previewBase: trip,
+        requirements: [
+          replace
+            ? `Replace only ${replace.name} with a suitable alternative. Keep the rest of this day unchanged.`
+            : feedback,
+        ],
+      });
     } catch (error) {
       setError(readableError(error));
     } finally {
       setRevising(false);
     }
   }
+  async function refineProposal(note: string, signal: AbortSignal) {
+    if (!proposal?.previewBase || !proposal.requirements || !editable || locked) return false;
+    setProposalError("");
+    try {
+      const result = await api<RevisionResult>("planner/revise", {
+        method: "POST",
+        signal,
+        body: {
+          itinerary: proposal.previewBase,
+          dayIds: proposal.dayIds,
+          feedback: note,
+          refinement: refinementContext(proposal, proposal.requirements),
+        },
+      });
+      if (signal.aborted) return false;
+      if (result.kind === "clarification") {
+        setProposalError(result.message);
+        return false;
+      }
+      setProposal((current) =>
+        current !== proposal
+          ? current
+          : {
+              ...proposal,
+              ...result,
+              dayIds: proposal.dayIds,
+              review: { ...proposal.review, ...result.review },
+              requirements: [...proposal.requirements!, note],
+            },
+      );
+      return true;
+    } catch (error) {
+      if (!signal.aborted) setProposalError(readableError(error));
+      return false;
+    }
+  }
   async function acceptProposal() {
     if (!proposal) return;
     try {
       const next = mergeProposal(trip, proposal.proposal, proposal.dayIds, proposal.baseRevision);
-      await commit(next);
-      setProposal(null);
-      setFeedback("");
+      const conflict = !proposal.manual && checkAppointments(trip, next);
+      if (conflict) throw new Error(conflict);
+      await commit(next, (confirmed) => {
+        if (!proposal.manual)
+          setUndo({
+            tripId: trip.id,
+            days: trip.days
+              .filter((d) => proposal.dayIds.includes(d.id))
+              .map((before) => ({
+                before,
+                applied: next.days.find((d) => d.id === before.id)!,
+                confirmed: confirmed.days.find((d) => d.id === before.id)!,
+              })),
+          });
+        setProposal(null);
+        setFeedback("");
+      });
     } catch (error) {
       setProposalError(readableError(error));
+    }
+  }
+  async function undoLastRevision() {
+    if (!undo || locked || !editable) return;
+    try {
+      const result = undoRevision(trip, undo);
+      const done = () => {
+        setUndo(null);
+        if (result.conflicts.length)
+          setError("Undo conflict. Kept your newer edits to " + result.conflicts.join(", ") + ".");
+        else {
+          setError("");
+          notify("LLM changes undone.");
+        }
+      };
+      if (JSON.stringify(result.trip.days) === JSON.stringify(trip.days)) done();
+      else await commit(result.trip, done);
+    } catch (error) {
+      setError(readableError(error));
     }
   }
   function reorder(from: number, to: number) {
@@ -722,6 +812,21 @@ export function TripWorkspace({
           onRemove={setRemove}
           onReorder={reorder}
           onReplace={(activity) => void requestRevision(activity)}
+          onToggleLock={(activity) =>
+            void commit({
+              ...trip,
+              days: trip.days.map((d) =>
+                d.id === day.id
+                  ? {
+                      ...d,
+                      activities: d.activities.map((a) =>
+                        a.id === activity.id ? { ...a, keepPlaceAndTime: !a.keepPlaceAndTime } : a,
+                      ),
+                    }
+                  : d,
+              ),
+            }).catch((e) => setError(readableError(e)))
+          }
         />
         <MapPanel
           activities={day.activities}
@@ -754,6 +859,11 @@ export function TripWorkspace({
               <h2 id="revision-heading">Adjust your itinerary</h2>
               <p>Describe what you’d like to change</p>
             </div>
+            {undo?.tripId === trip.id && (
+              <Button variant="secondary" disabled={locked} onClick={() => void undoLastRevision()}>
+                Undo LLM changes
+              </Button>
+            )}
           </div>
           <form
             noValidate
@@ -870,15 +980,17 @@ export function TripWorkspace({
       ) : null}
       {proposal ? (
         <ProposalDialog
-          current={trip}
+          current={proposal.previewBase ?? trip}
           proposed={proposal.proposal}
           dayIds={proposal.dayIds}
           summary={proposal.summary}
+          review={proposal.review}
           manual={proposal.manual}
           scheduleIssues={proposal.scheduleIssues}
           error={proposalError}
           onClose={() => setProposal(null)}
           onAccept={() => void acceptProposal()}
+          onRefine={proposal.manual ? undefined : refineProposal}
           busy={busy}
         />
       ) : null}

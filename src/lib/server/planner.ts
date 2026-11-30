@@ -2,7 +2,7 @@ import "server-only";
 import { placePricing } from "./place-pricing";
 import { z } from "zod";
 import { makeDemoTrip, reviseDemo } from "../domain/demo";
-import { minorDigits, toMinor } from "../domain/itinerary";
+import { checkAppointments, clock, minutes, minorDigits, toMinor } from "../domain/itinerary";
 import {
   itinerarySchema,
   tripDates,
@@ -10,6 +10,8 @@ import {
   type TripInput,
   type PlaceCandidate,
   type RevisionResult,
+  type DayReview,
+  type Refinement,
   type Activity,
 } from "../domain/schema";
 import { isDemo, required } from "./config";
@@ -42,6 +44,15 @@ import { retryRateLimit } from "./rate-limit-retry";
 import { planningModels, coolDownModel } from "./planning-models";
 import { basicPlan } from "./basic-planner";
 import { fitPlaceSchedule } from "./place-schedule";
+import {
+  applyRevisionEdits,
+  checkRequestedGoals,
+  revisionRequests,
+  RevisionConflict,
+  scheduleIssue,
+  setFirstTime,
+  shorterWalk,
+} from "./revision";
 
 type GenerationOptions = {
   onProgress?: (stage: PlanningStage) => void;
@@ -100,7 +111,7 @@ async function askModel(
   input: TripInput,
   candidates: PlaceCandidate[],
   dates: string[],
-  context?: { trip: Itinerary; feedback: string },
+  context?: { trip: Itinerary; feedback: string; locked?: Set<string>; history?: string[] },
   options: GenerationOptions = {},
 ): Promise<ModelOutput> {
   const model = process.env.OPENROUTER_MODEL?.trim() || defaultPlanningModel;
@@ -173,6 +184,7 @@ async function askModel(
       input,
       [...candidates].sort((a, b) => Number(usedPlaces.has(a.id)) - Number(usedPlaces.has(b.id))),
       dates,
+      Boolean(context),
     );
     const batchBudget = dates.reduce((sum, date) => {
       const index = tripDateList.indexOf(date);
@@ -223,7 +235,7 @@ async function askModel(
                   date: parsed.data.date,
                   title: parsed.data.title,
                   stops: parsed.data.activities.map((activity) => ({
-                    name: prepared.aliases.get(activity.candidateId)!.name,
+                    name: prepared.aliases.get(activity.candidateId)?.name ?? "Existing stop",
                     startTime: activity.startTime,
                   })),
                 });
@@ -290,7 +302,8 @@ async function askModel(
                       ...day,
                       activities: day.activities.map((activity) => ({
                         ...activity,
-                        candidateId: prepared.aliases.get(activity.candidateId)!.id,
+                        candidateId:
+                          prepared.aliases.get(activity.candidateId)?.id ?? activity.candidateId,
                       })),
                     })),
                   };
@@ -431,6 +444,34 @@ async function askModel(
   options.onProgress?.("checking_plan");
   return completed;
 }
+function activityFromPlace(
+  candidate: PlaceCandidate,
+  item: Pick<
+    ModelOutput["days"][number]["activities"][number],
+    "description" | "startTime" | "duration" | "cost" | "costBasis"
+  >,
+): Activity {
+  return {
+    id: crypto.randomUUID(),
+    name: candidate.name,
+    description: item.description,
+    category: candidate.category,
+    startTime: item.startTime,
+    duration: item.duration,
+    cost: candidate.source.provider === "google" ? null : item.cost,
+    costBasis: item.costBasis,
+    costStatus:
+      item.cost === null || candidate.source.provider === "google" ? "unknown" : "estimated",
+    ...(candidate.source.provider === "google" ? placePricing(candidate) : {}),
+    address: candidate.address,
+    location: candidate.location,
+    placeId: candidate.id,
+    googlePlaceId: candidate.googlePlaceId ?? null,
+    openingHours: candidate.openingHours,
+    hours: candidate.hours,
+    sources: [candidate.source],
+  };
+}
 function hydrate(
   output: ModelOutput,
   candidates: PlaceCandidate[],
@@ -446,26 +487,7 @@ function hydrate(
     activities: fitPlaceSchedule(
       day.activities.map((item) => {
         const candidate = byId.get(item.candidateId)!;
-        return {
-          id: crypto.randomUUID(),
-          name: candidate.name,
-          description: item.description,
-          category: candidate.category,
-          startTime: item.startTime,
-          duration: item.duration,
-          cost: candidate.source.provider === "google" ? null : item.cost,
-          costBasis: item.costBasis,
-          costStatus:
-            item.cost === null || candidate.source.provider === "google" ? "unknown" : "estimated",
-          ...(candidate.source.provider === "google" ? placePricing(candidate) : {}),
-          address: candidate.address,
-          location: candidate.location,
-          placeId: candidate.id,
-          googlePlaceId: candidate.googlePlaceId ?? null,
-          openingHours: candidate.openingHours,
-          hours: candidate.hours,
-          sources: [candidate.source],
-        } satisfies Activity;
+        return activityFromPlace(candidate, item);
       }),
       day.date,
       input,
@@ -627,56 +649,250 @@ export async function generateTrip(
   }
 }
 export async function reviseTrip(
-  trip: Itinerary,
+  baseline: Itinerary,
   dayIds: string[],
   feedback: string,
-  options: GenerationOptions = {},
+  options: GenerationOptions & { refinement?: Refinement } = {},
 ): Promise<RevisionResult> {
+  const refinement = options.refinement;
+  let trip = baseline;
   if (
     !dayIds.length ||
     new Set(dayIds).size !== dayIds.length ||
     dayIds.some((id) => !trip.days.some((day) => day.id === id))
   )
     throw new AppError(400, "INVALID_SCOPE", "Select the days you want to change.");
-  if (isDemo()) {
+  try {
+    if (refinement) {
+      if (
+        refinement.days.length !== dayIds.length ||
+        dayIds.some(
+          (id) =>
+            !refinement.days.some(
+              (d) => d.id === id && baseline.days.some((b) => b.id === id && b.date === d.date),
+            ),
+        )
+      )
+        throw new RevisionConflict("The previous suggestion does not match the selected days.");
+      trip = itinerarySchema.parse({
+        ...baseline,
+        days: baseline.days.map((original) => {
+          const prior = refinement.days.find((d) => d.id === original.id);
+          if (!prior) return original;
+          const activities = [...prior.activities];
+          // A follow-up may refer to the original stop that the preview replaced.
+          for (const pair of refinement.conditions[prior.id]?.replacements ?? []) {
+            const old = original.activities.find((a) => a.id === pair.from);
+            const index = activities.findIndex((a) => a.id === pair.to);
+            if (
+              old &&
+              index >= 0 &&
+              feedback.split(/[,;.!?]|\band\b|\bbut\b/i).some(
+                (clause) =>
+                  clause
+                    .trim()
+                    .replace(/^(?:please\s+)?(?:keep|retain|preserve)\s+/i, "")
+                    .toLowerCase() === old.name.toLowerCase(),
+              )
+            )
+              activities[index] = old;
+          }
+          return { ...prior, activities };
+        }),
+      });
+      const conflict = checkAppointments(baseline, trip);
+      if (conflict) throw new RevisionConflict(conflict);
+    }
+    const requests = revisionRequests(trip, dayIds, feedback);
+    for (const [id, request] of requests) {
+      const prior = refinement?.conditions[id];
+      if (!prior) continue;
+      for (const lockedId of prior.fixed) request.locked.add(lockedId);
+      for (const keptId of prior.keptPlaces ?? []) request.keptPlaces.add(keptId);
+      request.keepPlaces ||= Boolean(prior.keepPlaces);
+      request.walking ||= prior.walking;
+      if (prior.firstStart && !request.first) {
+        const first = trip.days.find((day) => day.id === id)?.activities[0];
+        if (first) request.first = { time: minutes(first.startTime), exact: true };
+      }
+      if (request.walking && /(?:try |use )?a different order/i.test(feedback)) {
+        request.differentOrder = true;
+        request.keepPlaces = true;
+        request.remaining = request.remaining.filter(
+          (s) => !/^(?:try |use )?a different order$/i.test(s),
+        );
+      }
+    }
+    const scope = [...requests.keys()];
+    const selected = trip.days.filter((day) => scope.includes(day.id));
+    const locked = new Set(
+      [...requests.values()].flatMap((request) => [...request.locked, ...request.keptPlaces]),
+    );
+    const changes = new Map<string, Itinerary["days"][number]>();
+    let collection: Awaited<ReturnType<typeof retrievePlaces>> | undefined;
+    const places = async () => (collection ??= await retrievePlaces(trip.input)).candidates;
+    const summaries: string[] = [];
+    const review: Record<string, DayReview> = Object.fromEntries(
+      scope.map((id) => [id, { replacements: [] }]),
+    );
+    if ([...requests.values()].some((request) => request.remaining.length)) {
+      if (isDemo()) {
+        for (const day of selected) {
+          const remaining = requests.get(day.id)!.remaining.join(" ");
+          if (!remaining) continue;
+          if (
+            !/^(?:(?:make (?:this|the) day |add |more |a |with )*)(?:relaxed|slower|affordable|cheap|culture|museums?|parks?)(?: please)?$/i.test(
+              remaining,
+            )
+          )
+            throw new RevisionConflict(
+              "The local demo could not interpret “" +
+                remaining +
+                "”. Try a specific first-stop time or connect AI planning.",
+            );
+          const revised = reviseDemo(trip, [day.id], remaining, review[day.id].replacements);
+          changes.set(
+            day.id,
+            revised.days.find((d) => d.id === day.id)!,
+          );
+        }
+      } else {
+        const candidates = await places();
+        const output = await askModel(
+          trip.input,
+          candidates,
+          selected.filter((day) => requests.get(day.id)!.remaining.length).map((d) => d.date),
+          { trip, feedback, locked, history: refinement?.history },
+          options,
+        );
+        if (output.clarification) return { kind: "clarification", message: output.clarification };
+        for (const patch of output.days) {
+          const original = selected.find((d) => d.date === patch.date)!;
+          changes.set(
+            original.id,
+            applyRevisionEdits(
+              original,
+              patch,
+              candidates,
+              requests.get(original.id)!,
+              activityFromPlace,
+              review[original.id].replacements,
+            ),
+          );
+        }
+      }
+    }
+    for (const original of selected) {
+      const baseDay = baseline.days.find((d) => d.id === original.id)!;
+      const prior = refinement?.conditions[original.id];
+      const request = requests.get(original.id)!;
+      let day = setFirstTime(changes.get(original.id) ?? original, request);
+      if (request.walking) {
+        const result = await shorterWalk(
+          trip,
+          baseDay,
+          day,
+          request,
+          places,
+          (old, place) =>
+            activityFromPlace(place, {
+              ...old,
+              description: "",
+              cost: null,
+            }),
+          options.signal,
+        );
+        day = result.day;
+        review[day.id].walking = result.walking;
+        if (result.replacement) {
+          const pairs = review[day.id].replacements!;
+          const earlier = pairs.find((p) => p.to === result.replacement.from);
+          if (earlier) earlier.to = result.replacement.to;
+          else pairs.push(result.replacement);
+        }
+        summaries.push(result.summary);
+      }
+      for (const activity of original.activities.filter((a) => request.locked.has(a.id))) {
+        if (
+          JSON.stringify(day.activities.find((a) => a.id === activity.id)) !==
+          JSON.stringify(activity)
+        )
+          throw new RevisionConflict(
+            "The proposal would change the fixed stop " + activity.name + " on " + day.date + ".",
+          );
+      }
+      if (
+        request.first &&
+        (day.activities[0]?.id !== original.activities[0]?.id ||
+          (request.first.exact
+            ? day.activities[0].startTime !== clock(request.first.time)
+            : minutes(day.activities[0].startTime) < request.first.time))
+      )
+        throw new RevisionConflict(
+          "The proposal does not meet the requested first-stop time on " + day.date + ".",
+        );
+      const verifiedGoals: string[] = [];
+      const goalClauses = [...new Set([...(prior?.goalClauses ?? []), ...request.remaining])];
+      review[day.id].goalClauses = goalClauses;
+      review[day.id].budget = checkRequestedGoals(trip, baseDay, day, goalClauses, verifiedGoals);
+      review[day.id].verifiedGoals = verifiedGoals;
+      review[day.id].firstStart = Boolean(request.first || prior?.firstStart);
+      if (
+        prior?.firstStart &&
+        !request.first &&
+        day.activities[0]?.startTime !== original.activities[0]?.startTime
+      )
+        throw new RevisionConflict("The refinement conflicts with the earlier first-stop time.");
+      for (const pair of prior?.replacements ?? []) {
+        if (day.activities.some((a) => a.id === pair.from)) continue;
+        const pairs = review[day.id].replacements!;
+        const next = pairs.find((p) => p.from === pair.to);
+        if (next) next.from = pair.from;
+        else if (day.activities.some((a) => a.id === pair.to)) pairs.push(pair);
+      }
+      review[day.id].fixed = [...request.locked];
+      review[day.id].keptPlaces = [...request.keptPlaces];
+      review[day.id].keepPlaces = request.keepPlaces;
+      for (const id of request.keptPlaces) {
+        if (!day.activities.some((a) => a.id === id))
+          throw new RevisionConflict(
+            "The suggestion could not retain " +
+              (original.activities.find((a) => a.id === id)?.name ?? "the requested stop") +
+              ".",
+          );
+      }
+      const issue = scheduleIssue(trip, day);
+      if (issue) throw new RevisionConflict(issue);
+      changes.set(day.id, day);
+    }
     if (
-      !/relax|less|slower|walking|pace|intens|afford|cheap|budget|cost|histor|cultur|museum|art|nature|garden|park/i.test(
-        feedback,
+      selected.every(
+        (day) =>
+          JSON.stringify(changes.get(day.id)) ===
+          JSON.stringify(refinement?.days.find((d) => d.id === day.id) ?? day),
       )
     )
-      return {
-        kind: "clarification",
-        message:
-          "The local sample can make days more relaxed, reduce costs, or add culture, museums, or parks. Which would you like?",
-      };
+      throw new RevisionConflict(
+        "No change was found for the selected days. The current schedule may already meet the request.",
+      );
+    const proposal = itinerarySchema.parse({
+      ...trip,
+      days: baseline.days.map(
+        (d) => changes.get(d.id) ?? refinement?.days.find((prior) => prior.id === d.id) ?? d,
+      ),
+    });
+    const conflict = checkAppointments(baseline, proposal);
+    if (conflict) throw new RevisionConflict(conflict);
     return {
       kind: "proposal",
-      proposal: itinerarySchema.parse(reviseDemo(trip, dayIds, feedback)),
-      dayIds,
+      proposal,
+      dayIds: scope,
+      review,
       baseRevision: trip.revision,
-      summary: "Review the selected days below. The rest of your trip stays the same.",
+      summary: summaries.join(" ") || "Review the edits to your selected days.",
     };
+  } catch (error) {
+    if (error instanceof RevisionConflict) return { kind: "clarification", message: error.message };
+    throw error;
   }
-  const collection = await retrievePlaces(trip.input);
-  const dates = trip.days.filter((day) => dayIds.includes(day.id)).map((day) => day.date);
-  const output = await askModel(
-    trip.input,
-    collection.candidates,
-    dates,
-    { trip, feedback },
-    options,
-  );
-  if (output.clarification) return { kind: "clarification", message: output.clarification };
-  const updated = hydrate(output, collection.candidates, trip.input, trip);
-  const proposal = itinerarySchema.parse({
-    ...trip,
-    days: trip.days.map((day) => updated.find((candidate) => candidate.id === day.id) ?? day),
-  });
-  return {
-    kind: "proposal",
-    proposal,
-    dayIds,
-    baseRevision: trip.revision,
-    summary: output.limitations.join(" ") || "Review the proposed changes before applying them.",
-  };
 }
