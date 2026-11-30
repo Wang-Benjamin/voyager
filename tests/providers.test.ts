@@ -91,6 +91,22 @@ function truncatedResponse(maxTokens: number, content = "") {
       "data: [DONE]\n\n",
   );
 }
+function revisionOutput(dates: string[], museumId = "p5") {
+  const output = outputForDates(dates);
+  return {
+    ...output,
+    days: output.days.map((day) => ({
+      ...day,
+      conditions: { fixedStops: [], firstStart: null, lessWalking: false },
+      activities: day.activities.map((activity) => ({
+        ...activity,
+        target: null,
+        startTime: "21:00",
+        candidateId: museumId,
+      })),
+    })),
+  };
+}
 async function reviseStrict(input = defaultTripInput()) {
   const trip = makeDemoTrip(input)!;
   const result = await reviseTrip(
@@ -337,7 +353,12 @@ describe("bounded LLM inference", () => {
       .mockImplementationOnce(async (_url, options) => {
         const prompt = JSON.parse(JSON.parse(options!.body as string).messages[1].content);
         await new Promise((resolve) => setTimeout(resolve, 8000));
-        return response(outputForDates(prompt.dates));
+        return response(
+          revisionOutput(
+            prompt.dates,
+            prompt.candidates.find((p: { category: string }) => p.category === "museum").id,
+          ),
+        );
       })
       .mockResolvedValueOnce(new Response(new ReadableStream({ cancel })));
     const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
@@ -358,7 +379,12 @@ describe("bounded LLM inference", () => {
       calls++;
       if (calls % 2) return Response.json({ error: { code: 429 } }, { status: 429 });
       const prompt = JSON.parse(JSON.parse(options!.body as string).messages[1].content);
-      return response(outputForDates(prompt.dates));
+      return response(
+        revisionOutput(
+          prompt.dates,
+          prompt.candidates.find((p: { category: string }) => p.category === "museum").id,
+        ),
+      );
     });
     const input = { ...defaultTripInput(), endDate: dateAfter(defaultTripInput().startDate, 13) };
     const result = expect(reviseStrict(input)).rejects.toHaveProperty("code", "PROVIDER_LIMIT");
@@ -377,7 +403,12 @@ describe("bounded LLM inference", () => {
       expect(prompt.currentItinerary.days.map((day: { date: string }) => day.date)).toEqual(
         prompt.dates,
       );
-      return response(outputForDates(prompt.dates));
+      return response(
+        revisionOutput(
+          prompt.dates,
+          prompt.candidates.find((p: { category: string }) => p.category === "museum").id,
+        ),
+      );
     });
     const result = await reviseTrip(
       trip,
@@ -386,8 +417,7 @@ describe("bounded LLM inference", () => {
     );
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(trip).toEqual(before);
-    expect(result.kind).toBe("proposal");
-    if (result.kind !== "proposal") throw new Error("Expected a complete proposal");
+    if (result.kind !== "proposal") throw new Error(result.message);
     expect(result.proposal.days.map((day) => day.id)).toEqual(trip.days.map((day) => day.id));
     for (const day of trip.days.filter((day) => !selected.includes(day)))
       expect(result.proposal.days.find((updated) => updated.id === day.id)).toEqual(day);
@@ -773,7 +803,7 @@ describe("bounded LLM inference", () => {
     ).resolves.toHaveProperty("schemaVersion", 1);
     expect(previews).toContainEqual([]);
     fetchMock.mockClear();
-    fetchMock.mockResolvedValue(response(output));
+    fetchMock.mockResolvedValue(response(revisionOutput([trip.days[0].date])));
     await reviseTrip(trip, [trip.days[0].id], "More museums please");
     const prompt = JSON.parse(
       JSON.parse(fetchMock.mock.calls[0][1]!.body as string).messages[1].content,
@@ -807,6 +837,54 @@ describe("bounded LLM inference", () => {
     expect(trip).toEqual(before);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+  it("rejects a valid edit that fails the requested museum increase", async () => {
+    const trip = makeDemoTrip(defaultTripInput())!;
+    fetchMock.mockResolvedValue(response(revisionOutput([trip.days[0].date], "p1")));
+    const result = await reviseTrip(trip, [trip.days[0].id], "Add a museum");
+    expect(result).toMatchObject({
+      kind: "clarification",
+      message: expect.stringContaining("did not add a museum"),
+    });
+  });
+  it.each([false, true])(
+    "rejects a model edit to a protected stop (persistent lock: %s)",
+    async (persistent) => {
+      const trip = makeDemoTrip(defaultTripInput())!;
+      const day = trip.days[0];
+      if (persistent) day.activities[1].keepPlaceAndTime = true;
+      fetchMock.mockImplementation(async (_url, options) => {
+        const prompt = JSON.parse(JSON.parse(options!.body as string).messages[1].content);
+        expect(prompt.currentItinerary.days[0].activities[1]).toMatchObject({
+          target: "s2",
+          locked: true,
+        });
+        const output = revisionOutput([day.date]);
+        return response({
+          ...output,
+          days: output.days.map((d) => ({
+            ...d,
+            activities: d.activities.map((a) => ({ ...a, target: "s2" })),
+          })),
+        });
+      });
+      const result = await reviseTrip(
+        trip,
+        [day.id],
+        persistent
+          ? "Add a museum"
+          : "Add a museum, but keep " +
+              day.activities[1].name +
+              " at " +
+              day.activities[1].startTime,
+      );
+      expect(result).toMatchObject({
+        kind: "clarification",
+        message: expect.stringContaining(
+          persistent ? "Unlock it in the activity menu" : "protected stop",
+        ),
+      });
+    },
+  );
   it("rejects paid model configuration and preserves explicit quota errors", async () => {
     vi.stubEnv("OPENROUTER_MODEL", "paid/model");
     await expect(generateTrip(defaultTripInput())).resolves.toMatchObject({

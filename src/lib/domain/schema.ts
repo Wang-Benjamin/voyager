@@ -113,6 +113,7 @@ export const priceLevelSchema = z.enum([
 ]);
 export const activitySchema = z
   .object({
+    keepPlaceAndTime: z.boolean().optional(),
     id: z.string().min(1).max(100),
     name: z.string().trim().min(1, "Name the activity.").max(160),
     description: z.string().trim().max(1000),
@@ -237,6 +238,68 @@ export type Warning = {
   activityId?: string;
   dayId?: string;
 };
+export type DayReview = {
+  keptPlaces?: string[];
+  keepPlaces?: boolean;
+  goalClauses?: string[];
+  verifiedGoals?: string[];
+  walking?: {
+    beforeMeters: number;
+    afterMeters: number;
+    beforeMinutes: number;
+    afterMinutes: number;
+  };
+  firstStart?: boolean;
+  budget?: {
+    before: { min: number; max: number | null; unknown: number };
+    after: { min: number; max: number | null; unknown: number };
+  };
+  fixed?: string[];
+  replacements?: { from: string; to: string }[];
+};
+export const refinementSchema = z.object({
+  days: z.array(daySchema).min(1).max(14),
+  history: z.array(z.string().min(1).max(1200)).min(1),
+  conditions: z.record(
+    z.string(),
+    z.object({
+      walking: z.boolean(),
+      firstStart: z.boolean(),
+      fixed: z.array(z.string()).max(12),
+      keptPlaces: z.array(z.string()).max(12).optional(),
+      keepPlaces: z.boolean().optional(),
+      replacements: z.array(z.object({ from: z.string(), to: z.string() })).max(12),
+      goalClauses: z.array(z.string()),
+    }),
+  ),
+});
+export type Refinement = z.infer<typeof refinementSchema>;
+export function refinementContext(
+  current: Extract<RevisionResult, { kind: "proposal" }>,
+  history: string[],
+): Refinement {
+  return {
+    days: current.proposal.days.filter((day) => current.dayIds.includes(day.id)),
+    history,
+    conditions: Object.fromEntries(
+      current.dayIds.map((id) => {
+        const review = current.review?.[id];
+        return [
+          id,
+          {
+            walking: Boolean(review?.walking),
+            firstStart: Boolean(review?.firstStart),
+            fixed: review?.fixed ?? [],
+            keptPlaces: review?.keptPlaces,
+            keepPlaces: review?.keepPlaces,
+            replacements: review?.replacements ?? [],
+            goalClauses: review?.goalClauses ?? [],
+          },
+        ];
+      }),
+    ),
+  };
+}
 export type RevisionResult =
   | {
       kind: "proposal";
@@ -244,6 +307,7 @@ export type RevisionResult =
       dayIds: string[];
       baseRevision: number;
       summary: string;
+      review?: Record<string, DayReview>;
     }
   | { kind: "clarification"; message: string };
 

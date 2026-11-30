@@ -1912,6 +1912,57 @@ input[type="checkbox"] {
   font-size: 15px;
   margin-bottom: 16px;
 }
+.revision-metrics,
+.revision-fact {
+  border-radius: 8px;
+  background: var(--background);
+  padding: 10px 14px;
+  margin: 8px 0;
+  font-size: 14px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.revision-metrics {
+  background: #edf7f7;
+}
+.revision-metrics strong,
+.revision-fact strong {
+  display: block;
+}
+.revision-metrics p + p {
+  margin-top: 8px;
+}
+.revision-diff {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-top: 14px;
+  font-size: 14px;
+}
+.revision-diff th,
+.revision-diff td {
+  text-align: left;
+  vertical-align: top;
+  padding: 9px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--border);
+}
+.revision-diff td:last-child {
+  background: #edf7f7;
+}
+.revision-diff time {
+  font-variant-numeric: tabular-nums;
+}
+.revision-diff small {
+  display: block;
+  color: var(--primary);
+  font-weight: 600;
+}
+.revision-diff .unchanged td {
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+}
 .comparison-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

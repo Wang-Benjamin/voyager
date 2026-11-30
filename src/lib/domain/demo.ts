@@ -374,21 +374,32 @@ export function makeDemoTrip(input: TripInput): Itinerary | null {
     updatedAt: now,
   };
 }
-export function reviseDemo(trip: Itinerary, dayIds: string[], feedback: string): Itinerary {
+export function reviseDemo(
+  trip: Itinerary,
+  dayIds: string[],
+  feedback: string,
+  replacements?: { from: string; to: string }[],
+): Itinerary {
   const draft = structuredClone(trip);
   for (const day of draft.days) {
     if (!dayIds.includes(day.id)) continue;
     if (/relax|less|slower|walking|pace|intens/i.test(feedback)) {
-      if (day.activities.length > 2) day.activities.splice(1, 1);
+      const removable = day.activities.findIndex((a, i) => i > 0 && !a.keepPlaceAndTime);
+      if (day.activities.length > 2 && removable >= 0) day.activities.splice(removable, 1);
       let cursor = minutes(day.activities[0]?.startTime ?? "09:00");
       day.activities = day.activities.map((activity) => {
+        if (activity.keepPlaceAndTime) {
+          cursor = minutes(activity.startTime) + activity.duration + 60;
+          return activity;
+        }
         const copy = { ...activity, startTime: clock(cursor) };
         cursor += activity.duration + 60;
         return copy;
       });
     } else if (/afford|cheap|budget|cost/i.test(feedback)) {
       const index = day.activities.findIndex(
-        (activity) => (activity.cost ?? 0) > 0 && activity.category !== "food",
+        (activity) =>
+          !activity.keepPlaceAndTime && (activity.cost ?? 0) > 0 && activity.category !== "food",
       );
       if (index >= 0) day.activities.splice(index, 1);
     } else {
@@ -405,11 +416,14 @@ export function reviseDemo(trip: Itinerary, dayIds: string[], feedback: string):
           (!category || candidate.category === category) &&
           !day.activities.some((activity) => activity.placeId === candidate.id),
       );
-      if (alternative && day.activities.length) {
-        const last = day.activities[day.activities.length - 1];
-        day.activities[day.activities.length - 1] = {
+      const index = day.activities.map((a) => !a.keepPlaceAndTime).lastIndexOf(true);
+      if (alternative && index >= 0) {
+        const last = day.activities[index];
+        const id = crypto.randomUUID();
+        replacements?.push({ from: last.id, to: id });
+        day.activities[index] = {
           ...last,
-          id: crypto.randomUUID(),
+          id,
           name: alternative.name,
           description: "An alternative from the sample place collection.",
           category: alternative.category,

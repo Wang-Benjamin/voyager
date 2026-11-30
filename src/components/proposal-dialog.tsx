@@ -1,63 +1,72 @@
 "use client";
-import { ArrowRight, Check } from "lucide-react";
-import { type Itinerary } from "@/lib/domain/schema";
-import { totals, moneyRange, warnings, reorderWarnings } from "@/lib/domain/itinerary";
+import { Check } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { RevisionComparison } from "./revision-comparison";
+import { type Itinerary, type DayReview } from "@/lib/domain/schema";
+import { warnings, reorderWarnings } from "@/lib/domain/itinerary";
 import { type Warning } from "@/lib/domain/schema";
-import { Modal, Button, ErrorNotice } from "./ui";
+import { Modal, Button, ErrorNotice, Input } from "./ui";
 
 export function ProposalDialog({
   current,
   proposed,
   dayIds,
   summary,
+  review,
   onAccept,
   onClose,
   busy,
   error,
   manual,
   scheduleIssues,
+  onRefine,
 }: {
   current: Itinerary;
   proposed: Itinerary;
   dayIds: string[];
   summary: string;
+  review?: Record<string, DayReview>;
   onAccept: () => void;
   onClose: () => void;
   busy: boolean;
   error?: string;
   manual?: boolean;
   scheduleIssues?: Warning[];
+  onRefine?: (text: string, signal: AbortSignal) => Promise<boolean>;
 }) {
-  const before = totals(current);
-  const after = totals(proposed);
+  const [note, setNote] = useState("");
+  const [refining, setRefining] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  function close() {
+    active.current?.abort();
+    onClose();
+  }
+  async function refine() {
+    if (!onRefine || busy || active.current || note.trim().length < 4) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setRefining(true);
+    try {
+      if ((await onRefine(note.trim(), controller.signal)) && !controller.signal.aborted)
+        setNote("");
+    } finally {
+      if (!controller.signal.aborted) setRefining(false);
+      active.current = null;
+    }
+  }
   const issues = manual
     ? (scheduleIssues ?? dayIds.flatMap((id) => reorderWarnings(current, proposed, id)))
     : warnings(proposed).filter((warning) => !warning.dayId || dayIds.includes(warning.dayId));
   return (
     <Modal
       title={manual ? "Review the new order" : "Review itinerary changes"}
-      description={summary}
-      onClose={onClose}
+      description={review && Object.values(review).some((d) => d.walking) ? undefined : summary}
+      onClose={close}
       busy={busy}
       wide
     >
       {error ? <ErrorNotice message={error} /> : null}
-      {!manual ? (
-        <div className="proposal-cost">
-          <span>Trip estimate</span>
-          <span>
-            {before.known
-              ? moneyRange(before.total, before.totalMax, current.input.currency)
-              : "Not available"}
-            <ArrowRight size={16} />
-            <strong>
-              {after.known
-                ? moneyRange(after.total, after.totalMax, current.input.currency)
-                : "Not available"}
-            </strong>
-          </span>
-        </div>
-      ) : null}
       <div className="proposal-days">
         {proposed.days
           .filter((day) => dayIds.includes(day.id))
@@ -66,28 +75,37 @@ export function ProposalDialog({
               <h3>
                 Day {proposed.days.findIndex((item) => item.id === day.id) + 1} · {day.title}
               </h3>
-              <div className="comparison-grid">
-                <div>
-                  <h4>Current</h4>
-                  {current.days
-                    .find((item) => item.id === day.id)
-                    ?.activities.map((activity) => (
+              {!manual ? (
+                <RevisionComparison
+                  before={current.days.find((d) => d.id === day.id)!}
+                  after={day}
+                  review={review?.[day.id]}
+                  currency={current.input.currency}
+                />
+              ) : (
+                <div className="comparison-grid">
+                  <div>
+                    <h4>Current</h4>
+                    {current.days
+                      .find((item) => item.id === day.id)
+                      ?.activities.map((activity) => (
+                        <p key={activity.id}>
+                          <time>{activity.startTime}</time>
+                          <span>{activity.name}</span>
+                        </p>
+                      ))}
+                  </div>
+                  <div>
+                    <h4>Proposed</h4>
+                    {day.activities.map((activity) => (
                       <p key={activity.id}>
                         <time>{activity.startTime}</time>
                         <span>{activity.name}</span>
                       </p>
                     ))}
+                  </div>
                 </div>
-                <div>
-                  <h4>Proposed</h4>
-                  {day.activities.map((activity) => (
-                    <p key={activity.id}>
-                      <time>{activity.startTime}</time>
-                      <span>{activity.name}</span>
-                    </p>
-                  ))}
-                </div>
-              </div>
+              )}
             </section>
           ))}
       </div>
@@ -101,11 +119,37 @@ export function ProposalDialog({
           </ul>
         </div>
       ) : null}
+      {onRefine && (
+        <form
+          className="revision-input-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void refine();
+          }}
+        >
+          <Input
+            aria-label="Refinement request"
+            placeholder="What would you change about this suggestion?"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={1200}
+            disabled={busy || refining}
+          />
+          <Button
+            variant="secondary"
+            type="submit"
+            disabled={busy || note.trim().length < 4}
+            busy={refining}
+          >
+            Refine suggestion
+          </Button>
+        </form>
+      )}
       <div className="dialog-actions">
-        <Button variant="secondary" onClick={onClose} disabled={busy}>
+        <Button variant="secondary" onClick={close} disabled={busy}>
           Discard changes
         </Button>
-        <Button onClick={onAccept} busy={busy}>
+        <Button onClick={onAccept} busy={busy} disabled={refining}>
           <Check size={17} />
           Apply changes
         </Button>

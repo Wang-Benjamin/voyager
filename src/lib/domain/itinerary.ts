@@ -260,6 +260,30 @@ export function reorderWarnings(
   );
 }
 
+export function appointmentConflict(activity: Activity) {
+  return `${activity.name} is locked at ${activity.startTime}. Unlock it in the activity menu or change your request.`;
+}
+
+export function checkAppointments(before: Itinerary, proposed: Itinerary) {
+  for (const day of before.days) {
+    const nextDay = proposed.days.find((d) => d.id === day.id && d.date === day.date);
+    for (const activity of day.activities.filter((a) => a.keepPlaceAndTime)) {
+      const next = nextDay?.activities.find((a) => a.id === activity.id);
+      if (
+        !next?.keepPlaceAndTime ||
+        next.startTime !== activity.startTime ||
+        next.placeId !== activity.placeId ||
+        next.googlePlaceId !== activity.googlePlaceId ||
+        next.name !== activity.name ||
+        next.address !== activity.address ||
+        next.location?.lat !== activity.location?.lat ||
+        next.location?.lng !== activity.location?.lng
+      )
+        return appointmentConflict(activity);
+    }
+  }
+}
+
 export function mergeProposal(
   current: Itinerary,
   proposed: Itinerary,

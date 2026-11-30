@@ -261,6 +261,8 @@ export function decodePolyline(encoded: string): Location[] {
 export async function googleRoute(
   activities: Pick<Activity, "id" | "location">[],
   mode: "walk" | "drive" | "transit" | "bicycle",
+  requireMeasurements = false,
+  signal?: AbortSignal,
 ): Promise<RouteResult> {
   if (activities.length < 2 || activities.some((activity) => !activity.location))
     return {
@@ -302,6 +304,7 @@ export async function googleRoute(
       }[];
     }>("https://routes.googleapis.com/directions/v2:computeRoutes", {
       method: "POST",
+      signal,
       headers: {
         "X-Goog-Api-Key": required("GOOGLE_MAPS_SERVER_API_KEY"),
         "Content-Type": "application/json",
@@ -318,7 +321,18 @@ export async function googleRoute(
       }),
     });
     const route = result.routes?.[0];
-    if (!route?.polyline?.encodedPolyline || route.legs?.length !== batch.length - 1)
+    if (
+      !route?.polyline?.encodedPolyline ||
+      route.legs?.length !== batch.length - 1 ||
+      (requireMeasurements &&
+        route.legs.some(
+          (leg) =>
+            typeof leg.distanceMeters !== "number" ||
+            !Number.isFinite(leg.distanceMeters) ||
+            leg.distanceMeters < 0 ||
+            !/^\d+(?:\.\d+)?s$/.test(leg.duration ?? ""),
+        ))
+    )
       return {
         path: [],
         legs: [],

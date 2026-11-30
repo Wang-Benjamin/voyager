@@ -169,6 +169,7 @@ export function ActivityEditor({
       resolved?.location ?? (identityChanged && unchangedCoordinates ? null : coords);
     const updated: Activity = {
       id: activity?.id ?? crypto.randomUUID(),
+      ...(activity?.keepPlaceAndTime && { keepPlaceAndTime: true }),
       name: values.name,
       description: values.description,
       category: values.category,
