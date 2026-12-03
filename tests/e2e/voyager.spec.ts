@@ -466,6 +466,107 @@ test("manual activities can be added, moved between days, and removed", async ({
     0,
   );
 });
+for (const width of [1440, 360]) {
+  test(
+    "review feedback stays beneath the adjustment input at " + width + "px",
+    async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await sample(page);
+      const field = page.getByLabel("What would you like to change?", { exact: true });
+      const alert = page.locator(".revision-field").getByRole("alert");
+      const submit = page.getByRole("button", { name: "Review changes", exact: true });
+      await submit.click();
+      await expect(alert).toContainText("Describe what");
+      await field.fill("Change the afternoon stop");
+      await expect(alert).toHaveCount(0);
+      const reason = "Which day should include this stop? " + "Riverside".repeat(22);
+      await page.route("**/api/planner/revise", (route) =>
+        route.fulfill({ json: { kind: "clarification", message: reason } }),
+      );
+      await submit.click();
+      await expect(alert).toHaveText(reason);
+      await expect(page.getByText(reason, { exact: true })).toHaveCount(1);
+      await expect(alert).toBeInViewport();
+      const box = await alert.boundingBox(),
+        input = await field.boundingBox();
+      expect(box!.x).toBeCloseTo(input!.x, 0);
+      expect(box!.y - input!.y - input!.height).toBeCloseTo(6, 0);
+      expect(
+        await alert.evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth,
+        ),
+      ).toBe(true);
+      if (width === 360)
+        expect(
+          await alert
+            .locator("p")
+            .evaluate((el) => el.clientHeight > parseFloat(getComputedStyle(el).lineHeight) * 2),
+        ).toBe(true);
+      await page.getByRole("button", { name: /^Day 2\b/ }).click();
+      await expect(alert).toHaveCount(0);
+      await page.unroute("**/api/planner/revise");
+      await page.route("**/api/planner/revise", (route) => route.abort());
+      await submit.click();
+      await expect(alert).toContainText("Couldn't reach Voyager");
+      await page.unroute("**/api/planner/revise");
+      await field.fill("Delay the first stop by 15 minutes");
+      await submit.click();
+      await expect(page.getByRole("dialog")).toContainText("Requested start met");
+      await expect(alert).toHaveCount(0);
+    },
+  );
+}
+test("quick suggestions fill the editable request and review uses the current dates", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await sample(page);
+  const field = page.getByLabel("What would you like to change?", { exact: true });
+  const suggestions = page.getByRole("group", { name: "Quick suggestions" });
+  const submit = page.getByRole("button", { name: "Review changes", exact: true });
+  const requests: { feedback: string; dayIds: string[] }[] = [];
+  await page.route("**/api/planner/revise", async (route) => {
+    const { feedback, dayIds } = route.request().postDataJSON();
+    requests.push({ feedback, dayIds });
+    await route.continue();
+  });
+  await submit.click();
+  const alert = page.locator(".revision-field").getByRole("alert");
+  await expect(alert).toBeVisible();
+  expect((await suggestions.boundingBox())!.y).toBeGreaterThan(
+    (await alert.boundingBox())!.y + (await alert.boundingBox())!.height,
+  );
+  for (const label of ["Reduce walking", "Find cheaper options", "Add coffee break"]) {
+    await suggestions.getByRole("button", { name: label }).click();
+    await expect(field).toHaveValue(label);
+    await expect(field).toBeFocused();
+    await expect(alert).toHaveCount(0);
+  }
+  expect(requests).toHaveLength(0);
+  const buttons = suggestions.getByRole("button");
+  expect((await buttons.last().boundingBox())!.y).toBeGreaterThan(
+    (await buttons.first().boundingBox())!.y,
+  );
+  await page.getByRole("combobox", { name: "Revision scope" }).click();
+  await page.getByRole("option", { name: "Selected days" }).click();
+  await page.getByRole("checkbox", { name: "Day 2", exact: true }).check();
+  const dayId = await page.evaluate(
+    () => JSON.parse(sessionStorage.getItem("voyager:draft:v1")!).days[1].id,
+  );
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) {
+      await field.fill("");
+      await field.fill("Add coffee break");
+    }
+    await submit.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("Coffee break");
+    expect(requests[attempt]).toEqual({ feedback: "Add coffee break", dayIds: [dayId] });
+    await dialog.getByRole("button", { name: "Discard changes" }).click();
+  }
+  expect(requests).toHaveLength(2);
+});
 test("AI review is scoped, discardable, and preserves unaffected days", async ({ page }) => {
   await sample(page);
   await page
@@ -780,7 +881,9 @@ test("Chicago revision comparisons fit a narrow dialog and explain missing estim
   await dialog.getByText("Discard changes").click();
   await review("Compare the budget");
   await expect(dialog).toContainText("Day estimate (USD)");
-  await expect(dialog).toContainText("Total cost change unavailable");
+  await expect(dialog).toContainText(
+    "Some prices are unavailable, so we can’t confirm the total savings.",
+  );
   await dialog.getByText("Discard changes").click();
   await page.unroute("**/api/planner/revise");
   await review("Delay the first stop by 15 minutes");

@@ -131,6 +131,75 @@ describe("review and apply scoped changes", () => {
     if (later.kind !== "proposal") throw Error(later.message);
     expect(later.proposal.days[0].activities.every((a) => a.startTime > "14:00")).toBe(true);
   });
+  it.each([true, false])(
+    "checks actual replacement prices when other stops have missing estimates (priced alternative %s)",
+    async (priced) => {
+      vi.stubEnv("APP_MODE", "connected");
+      const trip = fixture(),
+        day = trip.days[0],
+        old = day.activities[0];
+      for (const activity of day.activities) activity.cost = null;
+      old.cost = 1200;
+      const alternative = {
+        ...demoCandidates("Lisbon")!.candidates[0],
+        id: "alternative",
+        name: "Community Gallery",
+        category: old.category,
+        priceLevel: priced ? ("PRICE_LEVEL_FREE" as const) : null,
+      };
+      vi.spyOn(places, "retrievePlaces").mockResolvedValue({
+        candidates: [alternative],
+        timezone: "UTC",
+        center: { lat: 0, lng: 0 },
+      });
+      const result = await reviseTrip(trip, [day.id], "reduce cost");
+      if (!priced) {
+        expect(result).toMatchObject({
+          kind: "clarification",
+          message: expect.stringContaining("confirmed price"),
+        });
+        return;
+      }
+      if (result.kind !== "proposal") throw Error(result.message);
+      expect(result.review?.[day.id].verifiedGoals).toContain(
+        "Community Gallery has a lower estimated price than Gallery.",
+      );
+      expect(result.review?.[day.id].budget?.after.unknown).toBe(3);
+      expect(result.proposal.days[0].activities[0]).toMatchObject({
+        name: alternative.name,
+        startTime: old.startTime,
+        duration: old.duration,
+        cost: 0,
+      });
+      expect(result.proposal.days[0].activities.slice(1)).toEqual(day.activities.slice(1));
+      expect(result.proposal.days.slice(1)).toEqual(trip.days.slice(1));
+    },
+  );
+  it("keeps an unpriced selected date intact when another day has a cheaper alternative", async () => {
+    vi.stubEnv("APP_MODE", "demo");
+    const trip = makeDemoTrip(defaultTripInput())!;
+    const [day, unpriced] = trip.days;
+    for (const activity of unpriced.activities) activity.cost = null;
+    const result = await reviseTrip(trip, [day.id, unpriced.id], "Find cheaper options");
+    if (result.kind !== "proposal") throw Error(result.message);
+    expect(result.proposal.days[0]).not.toEqual(day);
+    expect(result.proposal.days[1]).toEqual(unpriced);
+    expect(result.summary).toContain(unpriced.date);
+  });
+  it("schedules a coffee break without moving existing stops or guessing a price", async () => {
+    const trip = fixture(),
+      day = trip.days[0];
+    const result = await reviseTrip(trip, [day.id], "add a coffee break");
+    if (result.kind !== "proposal") throw Error(result.message);
+    expect(result.proposal.days[0].activities.filter((a) => a.name !== "Coffee break")).toEqual(
+      day.activities,
+    );
+    expect(result.proposal.days[0].activities[1]).toMatchObject({
+      name: "Coffee break",
+      cost: null,
+      startTime: "09:45",
+    });
+  });
   it("marks missing day prices in the budget preview", async () => {
     vi.stubEnv("APP_MODE", "demo");
     const trip = makeDemoTrip(defaultTripInput())!;

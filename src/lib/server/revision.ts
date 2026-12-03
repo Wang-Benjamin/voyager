@@ -1,4 +1,12 @@
-import { appointmentConflict, clock, minutes, totals, warnings } from "../domain/itinerary";
+import { placePricing } from "./place-pricing";
+import {
+  activityCostRange,
+  appointmentConflict,
+  clock,
+  minutes,
+  totals,
+  warnings,
+} from "../domain/itinerary";
 import type { Activity, Itinerary, PlaceCandidate, TripDay } from "../domain/schema";
 import { googleRoute, haversine } from "./google";
 import { revisionConditions, type ModelOutput } from "./model-input";
@@ -327,12 +335,127 @@ export function setFirstTime(day: TripDay, request: Request) {
   return { ...day, activities };
 }
 
+export const costGoal =
+  /^(?:find cheaper options|reduce (?:the )?costs?|spend less|make (?:it|the day|this day) cheaper)(?: (?:while )?(?:keeping|retaining|preserving) the (?:current|same) schedule)?$/i;
+export const coffeeGoal = /^add (?:a |an? extra )?coffee break$/i;
+
+export function addCoffeeBreak(day: TripDay) {
+  // Leave existing visits in place and reserve an unbooked 20-minute break.
+  const duration = 20;
+  const times = day.activities.map((activity) => minutes(activity.startTime) + activity.duration);
+  const index = times.findIndex(
+    (time, i) =>
+      time + duration <= (day.activities[i + 1] ? minutes(day.activities[i + 1].startTime) : 1440),
+  );
+  const start = day.activities.length ? times[index] : 600;
+  if (start === undefined || day.activities.length >= 12)
+    return fail(
+      "There is no room for a coffee break on " + day.date + " without moving an existing visit.",
+    );
+  const activity: Activity = {
+    id: crypto.randomUUID(),
+    name: "Coffee break",
+    category: "food",
+    description: "Time for coffee. Choose a café nearby.",
+    startTime: clock(start),
+    duration,
+    cost: null,
+    costBasis: "person",
+    costStatus: "unknown",
+    address: "",
+    location: null,
+    placeId: null,
+    googlePlaceId: null,
+    hours: null,
+    openingHours: null,
+    sources: [],
+  };
+  return {
+    ...day,
+    activities: [...day.activities, activity].sort((a, b) =>
+      a.startTime.localeCompare(b.startTime),
+    ),
+  };
+}
+
+export function lowerCostSwap(
+  trip: Itinerary,
+  day: TripDay,
+  request: Request,
+  candidates: PlaceCandidate[],
+  create: (old: Activity, place: PlaceCandidate) => Activity,
+  replacements: { from: string; to: string }[],
+) {
+  const { travelers, currency } = trip.input;
+  const eligible = day.activities.filter(
+    (a) =>
+      !request.keepPlaces &&
+      !request.locked.has(a.id) &&
+      !request.keptPlaces.has(a.id) &&
+      (!request.first || a !== day.activities[0]),
+  );
+  if (!eligible.length)
+    return (
+      "No eligible stop on " +
+      day.date +
+      " can be replaced while preserving the requested places and times."
+    );
+  const unused = candidates.filter(
+    (p) =>
+      !day.activities.some(
+        (a) =>
+          a.placeId === p.id ||
+          (p.googlePlaceId && a.googlePlaceId === p.googlePlaceId) ||
+          a.name === p.name,
+      ),
+  );
+  let best: { old: Activity; next: Activity; saving: number; sameCategory: boolean } | undefined;
+  for (const old of eligible) {
+    const before = activityCostRange(old, travelers, currency);
+    if (!before || before.currency !== currency) continue;
+    for (const place of unused) {
+      if ((place.category === "food") !== (old.category === "food")) continue;
+      const after = activityCostRange(placePricing(place), travelers, currency);
+      if (!after || after.currency !== currency || after.max === null || after.max >= before.min)
+        continue;
+      const saving = before.min - after.max;
+      const sameCategory = place.category === old.category;
+      if (
+        best &&
+        (Number(best.sameCategory) > Number(sameCategory) ||
+          (best.sameCategory === sameCategory && best.saving >= saving))
+      )
+        continue;
+      const next = create(old, place);
+      if (
+        scheduleIssue(trip, {
+          ...day,
+          activities: day.activities.map((a) => (a === old ? next : a)),
+        })
+      )
+        continue;
+      best = { old, next, saving, sameCategory };
+    }
+  }
+  if (!best)
+    return (
+      "No available alternative that fits the schedule has a confirmed price below an eligible stop’s estimate in " +
+      currency +
+      " on " +
+      day.date +
+      "."
+    );
+  replacements.push({ from: best.old.id, to: best.next.id });
+  return { ...day, activities: day.activities.map((a) => (a === best.old ? best.next : a)) };
+}
+
 export function checkRequestedGoals(
   trip: Itinerary,
   original: TripDay,
   proposed: TripDay,
   clauses: string[],
   verifiedGoals: string[] = [],
+  replacements: { from: string; to: string }[] = [],
 ) {
   const text = clauses.join(" ");
   const categories = [
@@ -356,6 +479,7 @@ export function checkRequestedGoals(
     verifiedGoals.push("More " + label + "s · " + count(original) + " → " + count(proposed));
   }
   const cheaper =
+    clauses.some((clause) => costGoal.test(clause)) ||
     /\b(?:make (?:it|the day|this day) cheaper|reduce (?:the )?costs?|spend less)\b/i.test(text);
   if (
     cheaper ||
@@ -363,11 +487,48 @@ export function checkRequestedGoals(
   ) {
     const before = totals({ ...trip, days: [original] });
     const after = totals({ ...trip, days: [proposed] });
-    if (cheaper && (before.unknown || after.unknown || after.totalMax === null))
-      return fail("Incomplete price estimates prevent a cost comparison on " + original.date + ".");
-    if (cheaper && after.totalMax !== null && after.totalMax >= before.total)
-      return fail("The estimates do not establish a lower cost on " + original.date + ".");
-    if (cheaper) verifiedGoals.push("Lower estimated cost verified");
+    if (cheaper) {
+      // Cancel retained stops by identity before comparing bounds. Their unknown or
+      // open-ended prices cannot establish savings or invalidate a proven swap.
+      const removed = original.activities.filter(
+        (a) => !proposed.activities.some((b) => a.id === b.id),
+      );
+      const added = proposed.activities.filter(
+        (a) => !original.activities.some((b) => a.id === b.id),
+      );
+      const oldPrices = totals({ ...trip, days: [{ ...original, activities: removed }] });
+      const newPrices = totals({ ...trip, days: [{ ...proposed, activities: added }] });
+      const pair = replacements.flatMap(({ from, to }) => {
+        const old = removed.find((a) => a.id === from);
+        const next = added.find((a) => a.id === to);
+        if (!old || !next) return [];
+        const low = activityCostRange(old, trip.input.travelers, trip.input.currency);
+        const high = activityCostRange(next, trip.input.travelers, trip.input.currency);
+        return low?.currency === trip.input.currency &&
+          high?.currency === low.currency &&
+          high.max !== null &&
+          high.max < low.min
+          ? [{ old, next }]
+          : [];
+      })[0];
+      const incomplete =
+        oldPrices.unknown > 0 || newPrices.unknown > 0 || newPrices.totalMax === null;
+      if (
+        !added.length ||
+        !removed.length ||
+        (incomplete ? !pair : newPrices.totalMax! >= oldPrices.total)
+      )
+        return fail(
+          "The available prices do not establish a lower-cost alternative on " +
+            original.date +
+            ".",
+        );
+      verifiedGoals.push(
+        pair
+          ? pair.next.name + " has a lower estimated price than " + pair.old.name + "."
+          : "Lower estimated cost verified for the priced changes.",
+      );
+    }
     return { before: before.estimates[0], after: after.estimates[0] };
   }
 }

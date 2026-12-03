@@ -76,6 +76,7 @@ type Proposal = Extract<RevisionResult, { kind: "proposal" }> & {
 type Pending = { itinerary: Itinerary; expectedRevision: number; mutationId: string };
 const DRAFT_KEY = "voyager:draft:v1";
 const PENDING_KEY = "voyager:pending:v1";
+const quickSuggestions = ["Reduce walking", "Find cheaper options", "Add coffee break"];
 export function TripWorkspace({
   initial,
   savedPlan,
@@ -98,6 +99,9 @@ export function TripWorkspace({
   const [busy, setBusy] = useState(false);
   const [revising, setRevising] = useState(false);
   const [error, setError] = useState("");
+  const [revisionError, setRevisionError] = useState("");
+  const revisionInputVersion = useRef(0);
+  const feedbackInput = useRef<HTMLInputElement>(null);
   const [feedback, setFeedback] = useState("");
   const [scope, setScope] = useState("current");
   const [selectedDays, setSelectedDays] = useState<string[]>([]);
@@ -375,8 +379,20 @@ export function TripWorkspace({
       setBusy(false);
     }
   }
+  function clearRevisionError() {
+    revisionInputVersion.current++;
+    setRevisionError("");
+  }
+  function updateFeedback(value: string) {
+    clearRevisionError();
+    setFeedback(value);
+  }
   async function requestRevision(replace?: Activity) {
     if (locked || !editable) return;
+    const reportError = replace ? setError : setRevisionError;
+    reportError("");
+    const version = revisionInputVersion.current;
+    const isCurrent = () => Boolean(replace) || revisionInputVersion.current === version;
     const days =
       replace || scope === "current"
         ? [day.id]
@@ -384,15 +400,16 @@ export function TripWorkspace({
           ? trip.days.map((item) => item.id)
           : selectedDays;
     if (!days.length) {
-      setError("Choose at least one day to update.");
+      reportError("Choose at least one day to update.");
       return;
     }
     if (!replace && feedback.trim().length < 4) {
-      setError("Describe what you'd like to change, such as “Make the second day more relaxed.”");
+      reportError(
+        "Describe what you'd like to change, such as “Make the second day more relaxed.”",
+      );
       return;
     }
     setRevising(true);
-    setError("");
     try {
       const result = await api<RevisionResult>("planner/revise", {
         method: "POST",
@@ -404,8 +421,9 @@ export function TripWorkspace({
             : feedback,
         },
       });
+      if (!isCurrent()) return;
       if (result.kind === "clarification") {
-        setError(result.message);
+        reportError(result.message);
         return;
       }
       if (replace) {
@@ -418,7 +436,7 @@ export function TripWorkspace({
               ),
           );
         if (!alternative) {
-          setError(
+          reportError(
             "No suitable alternative was found. Try a more specific request in the revision box.",
           );
           return;
@@ -452,7 +470,7 @@ export function TripWorkspace({
         ],
       });
     } catch (error) {
-      setError(readableError(error));
+      if (isCurrent()) reportError(readableError(error));
     } finally {
       setRevising(false);
     }
@@ -759,7 +777,10 @@ export function TripWorkspace({
               key={item.id}
               className={`day-tab ${index === dayIndex ? "selected" : ""}`}
               aria-pressed={index === dayIndex}
-              onClick={() => setDayIndex(index)}
+              onClick={() => {
+                if (index !== dayIndex) clearRevisionError();
+                setDayIndex(index);
+              }}
             >
               <strong>Day {index + 1}</strong>
               <span>
@@ -855,10 +876,7 @@ export function TripWorkspace({
       {editable ? (
         <section className="revision-bar" aria-labelledby="revision-heading">
           <div className="revision-intro">
-            <div>
-              <h2 id="revision-heading">Adjust your itinerary</h2>
-              <p>Describe what you’d like to change</p>
-            </div>
+            <h2 id="revision-heading">Adjust your itinerary</h2>
             {undo?.tripId === trip.id && (
               <Button variant="secondary" disabled={locked} onClick={() => void undoLastRevision()}>
                 Undo LLM changes
@@ -873,19 +891,54 @@ export function TripWorkspace({
             }}
           >
             <div className="revision-input-row">
-              <Input
-                id="revision-feedback"
-                aria-label="What would you like to change?"
-                value={feedback}
-                onChange={(event) => setFeedback(event.target.value)}
-                placeholder="Less walking, more local food…"
-                disabled={locked}
-                maxLength={1200}
-              />
+              <div className="revision-field">
+                <Input
+                  ref={feedbackInput}
+                  aria-describedby={revisionError ? "revision-message" : undefined}
+                  id="revision-feedback"
+                  aria-label="What would you like to change?"
+                  value={feedback}
+                  onChange={(event) => updateFeedback(event.target.value)}
+                  placeholder="Less walking, more local food…"
+                  disabled={locked}
+                  maxLength={1200}
+                />
+                {revisionError && (
+                  <div id="revision-message">
+                    <ErrorNotice message={revisionError} />
+                  </div>
+                )}
+                <span className="revision-suggestion-label" id="revision-suggestions">
+                  Quick suggestions
+                </span>
+                <div
+                  className="interest-options"
+                  role="group"
+                  aria-labelledby="revision-suggestions"
+                >
+                  {quickSuggestions.map((label) => (
+                    <button
+                      key={label}
+                      type="button"
+                      className="interest-chip"
+                      disabled={locked}
+                      onClick={() => {
+                        updateFeedback(label);
+                        feedbackInput.current?.focus();
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <AppSelect
                 label="Revision scope"
                 value={scope}
-                onChange={setScope}
+                onChange={(value) => {
+                  clearRevisionError();
+                  setScope(value);
+                }}
                 disabled={locked}
                 options={[
                   { value: "current", label: `Day ${dayIndex + 1}` },
@@ -906,13 +959,15 @@ export function TripWorkspace({
                     <input
                       type="checkbox"
                       checked={selectedDays.includes(item.id)}
-                      onChange={(event) =>
+                      onChange={(event) => {
+                        clearRevisionError();
+                        const checked = event.target.checked;
                         setSelectedDays((previous) =>
-                          event.target.checked
+                          checked
                             ? [...previous, item.id]
                             : previous.filter((id) => id !== item.id),
-                        )
-                      }
+                        );
+                      }}
                     />
                     Day {index + 1}
                   </label>

@@ -282,6 +282,7 @@ const destinations: Record<string, { timezone: string; names: string[]; places: 
 };
 export function demoCandidates(
   destination: string,
+  includePrices = false,
 ): { candidates: PlaceCandidate[]; timezone: string; names: string[] } | null {
   const match = Object.keys(destinations).find(
     (key) =>
@@ -295,6 +296,13 @@ export function demoCandidates(
       id: `demo_${match}_${index}`,
       name: place[0],
       category: place[1],
+      ...(includePrices && {
+        costRange: {
+          min: toMinor(place[5], match === "tokyo" ? "JPY" : "EUR"),
+          max: toMinor(place[5], match === "tokyo" ? "JPY" : "EUR"),
+          currency: match === "tokyo" ? "JPY" : "EUR",
+        },
+      }),
       address: `${city === destinations.tokyo ? "Tokyo, Japan" : city === destinations.paris ? "Paris, France" : "Lisbon, Portugal"}`,
       location: { lat: place[2], lng: place[3] },
       openingHours: null,
