@@ -2,9 +2,9 @@ import { test, expect, type Page, type BrowserContext } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { randomUUID } from "node:crypto";
 import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
-import { toItinerary } from "../../src/lib/domain/itinerary";
+import { clock, minutes, toItinerary } from "../../src/lib/domain/itinerary";
 import { dateAfter, localToday } from "../../src/lib/domain/planning";
-import { type Plan } from "../../src/lib/domain/schema";
+import { type Itinerary, type Plan } from "../../src/lib/domain/schema";
 
 const unique = () => `Traveler_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
 async function register(context: BrowserContext, username = unique()) {
@@ -614,12 +614,42 @@ test("AI review is scoped, discardable, and preserves unaffected days", async ({
   await page.getByRole("button", { name: /^Day 1\b/ }).click();
   await expect(page.locator(".timeline-item").first()).toContainText("09:15");
 });
-async function applyDelay(page: Page) {
+async function previewFixtureDelay(page: Page) {
+  // Lock and undo tests exercise real save requests with a deterministic revision proposal.
+  await page.route(
+    "**/api/planner/revise",
+    async (route) => {
+      const { itinerary, dayIds }: { itinerary: Itinerary; dayIds: string[] } = route
+        .request()
+        .postDataJSON();
+      const [dayId] = dayIds;
+      const first = itinerary.days.find((day) => day.id === dayId)!.activities[0];
+      first.startTime = clock(minutes(first.startTime) + 15);
+      await route.fulfill({
+        json: {
+          kind: "proposal",
+          proposal: itinerary,
+          dayIds,
+          baseRevision: itinerary.revision,
+          summary: "Review the new start time.",
+          review: { [dayId]: { firstStart: true } },
+        },
+      });
+    },
+    { times: 1 },
+  );
   await page
     .getByLabel("What would you like to change?", { exact: true })
     .fill("Delay the first stop by 15 minutes");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
-  await page.getByRole("button", { name: "Apply changes", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("Requested start met");
+}
+async function applyDelay(page: Page) {
+  await previewFixtureDelay(page);
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Apply changes", exact: true })
+    .click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 }
 async function previewDelay(page: Page) {
@@ -1015,10 +1045,7 @@ test("Undo LLM changes uses saved mutations and belongs to one trip", async ({ p
   await page.goto("/trips/" + second.id);
   await expect(page.locator(".timeline-item").first()).toContainText("09:00");
   await expect(undo).toHaveCount(0);
-  await page
-    .getByLabel("What would you like to change?", { exact: true })
-    .fill("Delay the first stop by 15 minutes");
-  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  await previewFixtureDelay(page);
   await page.route("**/api/plans/" + second.id, (route) =>
     route.request().method() === "PATCH" ? route.abort() : route.continue(),
   );
