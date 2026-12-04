@@ -786,27 +786,42 @@ test("failed refinement retains its preview and input until discarded", async ({
 test("duplicate refinement submits once and a discarded response cannot reopen its preview", async ({
   page,
 }) => {
-  await previewDelay(page);
   let calls = 0;
+  let reviews = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let finish!: () => void;
   const finished = new Promise<void>((resolve) => {
-    void page.route("**/api/planner/revise", async (route) => {
-      if (!route.request().postDataJSON().refinement) {
-        await route.continue();
-        return;
-      }
-      calls++;
-      await gate;
-      try {
-        await route.fulfill({ json: { kind: "clarification", message: "Outdated refinement" } });
-      } finally {
-        resolve();
-      }
-    });
+    finish = resolve;
   });
+  await page.route("**/api/planner/revise", async (route) => {
+    const { itinerary, dayIds, refinement } = route.request().postDataJSON();
+    if (!refinement) {
+      reviews++;
+      itinerary.days[0].activities[0].startTime = reviews === 1 ? "09:15" : "09:30";
+      await route.fulfill({
+        json: {
+          kind: "proposal",
+          proposal: itinerary,
+          dayIds,
+          baseRevision: itinerary.revision,
+          summary: "Review the new start time.",
+          review: { [dayIds[0]]: { firstStart: true } },
+        },
+      });
+      return;
+    }
+    calls++;
+    await gate;
+    try {
+      await route.fulfill({ json: { kind: "clarification", message: "Outdated refinement" } });
+    } finally {
+      finish();
+    }
+  });
+  await previewDelay(page);
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Refinement request").fill("Delay the first stop by 5 minutes");
   await dialog.locator("form").evaluate((form) => {
@@ -817,12 +832,17 @@ test("duplicate refinement submits once and a discarded response cannot reopen i
   await expect.poll(() => calls).toBe(1);
   await expect(dialog.getByRole("button", { name: "Apply changes" })).toBeDisabled();
   await dialog.getByRole("button", { name: "Discard changes" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page
+    .getByLabel("What would you like to change?", { exact: true })
+    .fill("Delay the first stop by 30 minutes");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
-  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("09:00 → 09:30");
   release();
   await finished;
   await expect(dialog.getByRole("alert")).toHaveCount(0);
-  await expect(dialog).toContainText("09:00 → 09:15");
+  await expect(dialog).toContainText("09:00 → 09:30");
+  expect(reviews).toBe(2);
   expect(calls).toBe(1);
 });
 test("appointment lock survives reopening, AI undo and manual edits", async ({ page, context }) => {
