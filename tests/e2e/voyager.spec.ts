@@ -473,6 +473,11 @@ for (const width of [1440, 360]) {
       await page.setViewportSize({ width, height: 800 });
       await sample(page);
       const field = page.getByLabel("What would you like to change?", { exact: true });
+      const heading = page.getByRole("heading", { name: "Adjust your itinerary" });
+      const titleBox = (await heading.boundingBox())!;
+      const fieldBox = (await field.boundingBox())!;
+      expect(titleBox.x + titleBox.width).toBeLessThan(fieldBox.x);
+      expect(titleBox.y).toBeCloseTo(fieldBox.y, 0);
       const alert = page.locator(".revision-field").getByRole("alert");
       const submit = page.getByRole("button", { name: "Review changes", exact: true });
       await submit.click();
@@ -567,6 +572,28 @@ test("quick suggestions fill the editable request and review uses the current da
   }
   expect(requests).toHaveLength(2);
 });
+test("reviews cheaper options from the shortcut or manual input, then applies and undoes the swap", async ({
+  page,
+}) => {
+  await sample(page);
+  const stops = page.locator(".timeline-item");
+  const original = await stops.allTextContents();
+  const dialog = page.getByRole("dialog");
+  await page.getByRole("button", { name: "Find cheaper options", exact: true }).click();
+  const submit = page.getByRole("button", { name: "Review changes", exact: true });
+  await submit.click();
+  await expect(dialog).toContainText("Group estimate");
+  const comparison = await dialog.getByRole("table").innerText();
+  await dialog.getByRole("button", { name: "Discard changes" }).click();
+  await page.getByLabel("What would you like to change?", { exact: true }).fill("reduce cost");
+  await submit.click();
+  await expect(dialog.getByRole("table")).toHaveText(comparison, { useInnerText: true });
+  await dialog.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.getByRole("button", { name: "Undo LLM changes" })).toBeVisible();
+  expect(await stops.allTextContents()).not.toEqual(original);
+  await page.getByRole("button", { name: "Undo LLM changes" }).click();
+  await expect(stops).toHaveText(original);
+});
 test("AI review is scoped, discardable, and preserves unaffected days", async ({ page }) => {
   await sample(page);
   await page
@@ -603,6 +630,37 @@ async function previewDelay(page: Page) {
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("09:00 → 09:15");
 }
+test("ambiguous requests stay beneath their input and retain the current preview", async ({
+  page,
+}) => {
+  await sample(page);
+  const question = "What would you like less of: walking, spending, or scheduled activities?";
+  const field = page.getByLabel("What would you like to change?", { exact: true });
+  const submit = page.getByRole("button", { name: "Review changes", exact: true });
+  await field.fill("less");
+  await submit.click();
+  await expect(page.locator("#revision-message")).toHaveText(question);
+  await expect(field).toHaveValue("less");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await field.fill("Delay the first stop by 15 minutes");
+  await submit.click();
+  const dialog = page.getByRole("dialog"),
+    note = dialog.getByLabel("Refinement request");
+  const comparison = await dialog.getByRole("table").innerText();
+  await note.fill("even less");
+  await dialog.getByRole("button", { name: "Refine suggestion" }).click();
+  await expect(dialog.locator("#refine-message")).toHaveText(question);
+  await expect(note).toHaveValue("even less");
+  const reason = "The available prices do not establish a cheaper alternative.";
+  await page.route("**/api/planner/revise", (route) =>
+    route.fulfill({ json: { kind: "no_change", message: reason } }),
+  );
+  await note.fill("Find cheaper options");
+  await dialog.getByRole("button", { name: "Refine suggestion" }).click();
+  await expect(dialog.locator("#refine-message")).toHaveText(reason);
+  await expect(note).toHaveValue("Find cheaper options");
+  await expect(dialog.getByRole("table")).toHaveText(comparison, { useInnerText: true });
+});
 test("two refinements apply and undo as one edit", async ({ page }) => {
   await previewDelay(page);
   const dialog = page.getByRole("dialog");

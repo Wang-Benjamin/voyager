@@ -239,7 +239,7 @@ async function dispatch(
       .object({
         itinerary: itinerarySchema,
         dayIds: z.array(id).min(1).max(14),
-        feedback: z.string().trim().min(4, "Describe what you want to change.").max(1200),
+        feedback: z.string().trim().min(1, "Describe what you want to change.").max(1200),
         refinement: refinementSchema.optional(),
       })
       .strict()

@@ -92,7 +92,10 @@ export async function resolvePlace(
     },
   };
 }
-export async function retrievePlaces(input: TripInput): Promise<PlaceCollection> {
+export async function retrievePlaces(
+  input: TripInput,
+  lowerCost = false,
+): Promise<PlaceCollection> {
   const task = (async () => {
     const geocoded = await geo("/v1/geocode/search", {
       text: input.destination,
@@ -116,6 +119,7 @@ export async function retrievePlaces(input: TripInput): Promise<PlaceCollection>
     const center = { lat: city.lat, lng: city.lon };
     const interestGroups = [
       ...new Set([
+        ...(lowerCost ? ["nature"] : []),
         ...(input.interests.length ? input.interests : ["sightseeing", "culture"]),
         "food",
       ]),
@@ -154,6 +158,10 @@ export async function retrievePlaces(input: TripInput): Promise<PlaceCollection>
           location: { lat: props.lat, lng: props.lon },
           openingHours,
           hours: parseWeeklyHours(openingHours),
+          ...(lowerCost &&
+            ["museum", "nature", "sightseeing", "culture"].includes(interestGroups[index]) &&
+            raw?.fee === "no" &&
+            !raw["fee:conditional"] && { priceLevel: "PRICE_LEVEL_FREE" as const }),
           source: {
             provider: "geoapify",
             id: props.place_id,
@@ -163,7 +171,7 @@ export async function retrievePlaces(input: TripInput): Promise<PlaceCollection>
         });
       }
     }
-    if (unique.size < 3)
+    if (!lowerCost && unique.size < 3)
       throw new AppError(
         422,
         "INSUFFICIENT_PLACES",

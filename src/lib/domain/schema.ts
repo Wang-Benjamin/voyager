@@ -309,7 +309,7 @@ export type RevisionResult =
       summary: string;
       review?: Record<string, DayReview>;
     }
-  | { kind: "clarification"; message: string };
+  | { kind: "clarification" | "no_change"; message: string };
 
 export function dayCount(start: string, end: string) {
   return (

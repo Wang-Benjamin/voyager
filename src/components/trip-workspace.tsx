@@ -403,7 +403,7 @@ export function TripWorkspace({
       reportError("Choose at least one day to update.");
       return;
     }
-    if (!replace && feedback.trim().length < 4) {
+    if (!replace && !feedback.trim()) {
       reportError(
         "Describe what you'd like to change, such as “Make the second day more relaxed.”",
       );
@@ -422,7 +422,7 @@ export function TripWorkspace({
         },
       });
       if (!isCurrent()) return;
-      if (result.kind === "clarification") {
+      if (result.kind !== "proposal") {
         reportError(result.message);
         return;
       }
@@ -490,9 +490,8 @@ export function TripWorkspace({
         },
       });
       if (signal.aborted) return false;
-      if (result.kind === "clarification") {
-        setProposalError(result.message);
-        return false;
+      if (result.kind !== "proposal") {
+        return result.message;
       }
       setProposal((current) =>
         current !== proposal
@@ -507,8 +506,7 @@ export function TripWorkspace({
       );
       return true;
     } catch (error) {
-      if (!signal.aborted) setProposalError(readableError(error));
-      return false;
+      return signal.aborted ? false : readableError(error);
     }
   }
   async function acceptProposal() {

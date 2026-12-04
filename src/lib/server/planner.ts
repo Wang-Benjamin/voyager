@@ -1,7 +1,7 @@
 import "server-only";
 import { placePricing } from "./place-pricing";
 import { z } from "zod";
-import { demoCandidates, makeDemoTrip, reviseDemo } from "../domain/demo";
+import { demoCandidates, makeDemoTrip } from "../domain/demo";
 import { checkAppointments, clock, minutes, minorDigits, toMinor } from "../domain/itinerary";
 import {
   itinerarySchema,
@@ -27,6 +27,7 @@ import { AppError } from "./errors";
 import { type PlanningStage, type PlanningPreview } from "../domain/planning";
 import {
   prepareModelInput,
+  revisionConditions,
   revisionProse,
   planningMessages,
   DayPreviewParser,
@@ -46,17 +47,14 @@ import { planningModels, coolDownModel } from "./planning-models";
 import { basicPlan } from "./basic-planner";
 import { fitPlaceSchedule } from "./place-schedule";
 import {
-  addCoffeeBreak,
   coffeeGoal,
   costGoal,
-  lowerCostSwap,
   applyRevisionEdits,
   checkRequestedGoals,
   revisionRequests,
   RevisionConflict,
   scheduleIssue,
-  setFirstTime,
-  shorterWalk,
+  verifyWalking,
 } from "./revision";
 
 type GenerationOptions = {
@@ -215,6 +213,7 @@ async function askModel(
       })),
       context,
       options.privateValues,
+      context ? prepared.aliases : undefined,
     );
     for (let attempt = 0; attempt < 2; attempt++) {
       if (signal.aborted && signal.reason?.name === "TimeoutError") throw timeoutError();
@@ -293,8 +292,18 @@ async function askModel(
                 try {
                   const content = response.choices?.[0]?.message?.content;
                   if (!content) throw new Error("Empty response");
-                  const output = prepared.schema.parse(JSON.parse(content));
+                  const output: ModelOutput = prepared.schema.parse(JSON.parse(content));
+                  const explanation =
+                    output.kind === "clarification" || output.kind === "no_change";
                   if (
+                    context &&
+                    (explanation
+                      ? !output.message || output.days.length !== 0
+                      : output.message !== null)
+                  )
+                    throw new Error("Inconsistent revision outcome");
+                  if (
+                    !explanation &&
                     !output.clarification &&
                     (output.days.length !== dates.length ||
                       output.days.some((day, index) => day.date !== dates[index]))
@@ -310,6 +319,7 @@ async function askModel(
                   outcome = "success";
                   return {
                     ...output,
+                    message: output.message ? prose(output.message) : null,
                     clarification: output.clarification ? prose(output.clarification) : null,
                     limitations: output.limitations.map((note) => prose(note)),
                     days: output.days.map((day) => ({
@@ -443,7 +453,9 @@ async function askModel(
       dates.slice(index * batchSize, (index + 1) * batchSize),
       index,
     );
-    if (output.clarification) return { ...output, days: [] };
+    if (output.clarification || output.kind === "no_change" || output.kind === "clarification")
+      return { ...output, days: [] };
+    if (context) completed.kind = "proposal";
     completed.days.push(...output.days);
     completed.limitations = [...new Set([...completed.limitations, ...output.limitations])];
     completedPreviews.push(
@@ -672,6 +684,7 @@ export async function reviseTrip(
 ): Promise<RevisionResult> {
   const refinement = options.refinement;
   let trip = baseline;
+  let validatingProposal = false;
   if (
     !dayIds.length ||
     new Set(dayIds).size !== dayIds.length ||
@@ -720,6 +733,7 @@ export async function reviseTrip(
       if (conflict) throw new RevisionConflict(conflict);
     }
     const requests = revisionRequests(trip, dayIds, feedback);
+    const furtherWalking = new Set<string>();
     for (const [id, request] of requests) {
       const prior = refinement?.conditions[id];
       if (!prior) continue;
@@ -745,132 +759,92 @@ export async function reviseTrip(
       [...requests.values()].flatMap((request) => [...request.locked, ...request.keptPlaces]),
     );
     const changes = new Map<string, Itinerary["days"][number]>();
-    let collection: Awaited<ReturnType<typeof retrievePlaces>> | undefined;
-    const places = async () => (collection ??= await retrievePlaces(trip.input)).candidates;
+    const candidates = isDemo()
+      ? (demoCandidates(trip.input.destination, true)?.candidates ?? [])
+      : (
+          await retrievePlaces(
+            trip.input,
+            [...requests.values()].some((r) => r.remaining.some((c) => costGoal.test(c))),
+          )
+        ).candidates;
     const summaries: string[] = [];
-    const skippedCostDays: string[] = [];
     const review: Record<string, DayReview> = Object.fromEntries(
       scope.map((id) => [id, { replacements: [] }]),
     );
-    const modelClauses = (id: string) =>
-      requests
-        .get(id)!
-        .remaining.filter((clause) => !costGoal.test(clause) && !coffeeGoal.test(clause));
-    if (selected.some((day) => modelClauses(day.id).length)) {
-      if (isDemo()) {
-        for (const day of selected) {
-          const remaining = modelClauses(day.id).join(" ");
-          if (!remaining) continue;
-          if (
-            !/^(?:(?:make (?:this|the) day |add |more |a |with )*)(?:relaxed|slower|affordable|cheap|culture|museums?|parks?)(?: please)?$/i.test(
-              remaining,
-            )
-          )
-            throw new RevisionConflict(
-              "The local demo could not interpret “" +
-                remaining +
-                "”. Try a specific first-stop time or connect AI planning.",
-            );
-          const revised = reviseDemo(trip, [day.id], remaining, review[day.id].replacements);
-          changes.set(
-            day.id,
-            revised.days.find((d) => d.id === day.id)!,
-          );
-        }
-      } else {
-        const candidates = await places();
-        const output = await askModel(
-          trip.input,
+    const output = await askModel(
+      trip.input,
+      candidates,
+      selected.map((d) => d.date),
+      {
+        trip,
+        feedback,
+        locked,
+        history: refinement?.history,
+      },
+      options,
+    );
+    if ((output.kind === "clarification" || output.kind === "no_change") && output.message)
+      return { kind: output.kind, message: output.message };
+    validatingProposal = true;
+    for (const patch of output.days) {
+      const original = selected.find((d) => d.date === patch.date)!;
+      if (
+        refinement?.conditions[original.id]?.walking &&
+        revisionConditions.parse(patch.conditions).lessWalking
+      )
+        furtherWalking.add(original.id);
+      changes.set(
+        original.id,
+        applyRevisionEdits(
+          original,
+          patch,
           candidates,
-          selected.filter((day) => modelClauses(day.id).length).map((d) => d.date),
-          { trip, feedback, locked, history: refinement?.history },
-          options,
-        );
-        if (output.clarification) return { kind: "clarification", message: output.clarification };
-        for (const patch of output.days) {
-          const original = selected.find((d) => d.date === patch.date)!;
-          changes.set(
-            original.id,
-            applyRevisionEdits(
-              original,
-              patch,
-              candidates,
-              requests.get(original.id)!,
-              (place, edit) => ({ ...activityFromPlace(place, edit), ...placePricing(place) }),
-              review[original.id].replacements,
-            ),
-          );
-        }
-      }
+          requests.get(original.id)!,
+          (place, edit) => ({ ...activityFromPlace(place, edit), ...placePricing(place) }),
+          review[original.id].replacements,
+        ),
+      );
     }
     for (const original of selected) {
       const baseDay = baseline.days.find((d) => d.id === original.id)!;
       const prior = refinement?.conditions[original.id];
       const request = requests.get(original.id)!;
-      let day = setFirstTime(changes.get(original.id) ?? original, request);
-      if (request.remaining.some((clause) => costGoal.test(clause))) {
-        const candidates = isDemo()
-          ? (demoCandidates(trip.input.destination, true)?.candidates ?? [])
-          : await places();
-        const swap = lowerCostSwap(
-          trip,
-          day,
-          request,
-          candidates,
-          (old, place) => ({
-            ...activityFromPlace(place, { ...old, description: "", cost: null }),
-            ...placePricing(place),
-          }),
-          review[day.id].replacements!,
-        );
-        if (typeof swap === "string") {
-          if (
-            selected.length === 1 ||
-            refinement ||
-            request.remaining.some((clause) => !costGoal.test(clause)) ||
-            request.first ||
-            request.walking
-          )
-            throw new RevisionConflict(swap);
-          skippedCostDays.push(swap);
-          review[day.id].fixed = [...request.locked];
-          review[day.id].keptPlaces = [...request.keptPlaces];
-          review[day.id].keepPlaces = request.keepPlaces;
-          changes.set(day.id, original);
-          continue;
-        }
-        day = swap;
+      const day = changes.get(original.id)!;
+      if (
+        !refinement &&
+        selected.length > 1 &&
+        request.remaining.length &&
+        request.remaining.every((c) => costGoal.test(c)) &&
+        !request.walking &&
+        !request.first &&
+        JSON.stringify(day) === JSON.stringify(original)
+      ) {
+        summaries.push("No verified lower-cost change on " + day.date + ".");
+        continue;
       }
       if (
-        request.remaining.some((clause) => coffeeGoal.test(clause)) &&
+        request.remaining.some((c) => coffeeGoal.test(c)) &&
         !day.activities.some(
           (a) => a.name === "Coffee break" && !original.activities.some((old) => old.id === a.id),
         )
       )
-        day = addCoffeeBreak(day);
+        throw new RevisionConflict("The proposal did not add a coffee break on " + day.date + ".");
       if (request.walking) {
-        const result = await shorterWalk(
+        if (
+          request.differentOrder &&
+          day.activities.every((a, i) => a.id === original.activities[i]?.id)
+        )
+          throw new RevisionConflict(
+            "The proposal keeps the same visiting order on " + day.date + ".",
+          );
+        const result = await verifyWalking(
           trip,
           baseDay,
           day,
-          request,
-          places,
-          (old, place) =>
-            activityFromPlace(place, {
-              ...old,
-              description: "",
-              cost: null,
-            }),
           options.signal,
+          furtherWalking.has(original.id) ? original : undefined,
         );
-        day = result.day;
         review[day.id].walking = result.walking;
-        if (result.replacement) {
-          const pairs = review[day.id].replacements!;
-          const earlier = pairs.find((p) => p.to === result.replacement.from);
-          if (earlier) earlier.to = result.replacement.to;
-          else pairs.push(result.replacement);
-        }
         summaries.push(result.summary);
       }
       for (const activity of original.activities.filter((a) => request.locked.has(a.id))) {
@@ -941,8 +915,7 @@ export async function reviseTrip(
       )
     )
       throw new RevisionConflict(
-        skippedCostDays.join(" ") ||
-          "No change was found for the selected days. The current schedule may already meet the request.",
+        "The suggested activities and times are identical to the current schedule for the selected days.",
       );
     const proposal = itinerarySchema.parse({
       ...trip,
@@ -958,13 +931,15 @@ export async function reviseTrip(
       dayIds: scope,
       review,
       baseRevision: trip.revision,
-      summary:
-        [...summaries, ...skippedCostDays].join(" ") || "Review the edits to your selected days.",
+      summary: summaries.join(" ") || "Review the edits to your selected days.",
     };
   } catch (error) {
     if (error instanceof RevisionConflict) {
       const day = dayIds.length === 1 ? trip.days.find((d) => d.id === dayIds[0]) : undefined;
-      return { kind: "clarification", message: revisionProse(error.message, new Map(), day) };
+      return {
+        kind: validatingProposal ? "no_change" : "clarification",
+        message: revisionProse(error.message, new Map(), day),
+      };
     }
     throw error;
   }

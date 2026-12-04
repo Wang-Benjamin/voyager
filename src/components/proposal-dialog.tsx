@@ -32,9 +32,10 @@ export function ProposalDialog({
   error?: string;
   manual?: boolean;
   scheduleIssues?: Warning[];
-  onRefine?: (text: string, signal: AbortSignal) => Promise<boolean>;
+  onRefine?: (text: string, signal: AbortSignal) => Promise<boolean | string>;
 }) {
   const [note, setNote] = useState("");
+  const [refineError, setRefineError] = useState("");
   const [refining, setRefining] = useState(false);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
@@ -43,13 +44,16 @@ export function ProposalDialog({
     onClose();
   }
   async function refine() {
-    if (!onRefine || busy || active.current || note.trim().length < 4) return;
+    if (!onRefine || busy || active.current || !note.trim()) return;
     const controller = new AbortController();
     active.current = controller;
+    setRefineError("");
     setRefining(true);
     try {
-      if ((await onRefine(note.trim(), controller.signal)) && !controller.signal.aborted)
-        setNote("");
+      const result = await onRefine(note.trim(), controller.signal);
+      if (controller.signal.aborted) return;
+      if (typeof result === "string") setRefineError(result);
+      else if (result) setNote("");
     } finally {
       if (!controller.signal.aborted) setRefining(false);
       active.current = null;
@@ -127,20 +131,26 @@ export function ProposalDialog({
             void refine();
           }}
         >
-          <Input
-            aria-label="Refinement request"
-            placeholder="What would you change about this suggestion?"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            maxLength={1200}
-            disabled={busy || refining}
-          />
-          <Button
-            variant="secondary"
-            type="submit"
-            disabled={busy || note.trim().length < 4}
-            busy={refining}
-          >
+          <div className="revision-field">
+            <Input
+              aria-describedby={refineError ? "refine-message" : undefined}
+              aria-label="Refinement request"
+              placeholder="What would you change about this suggestion?"
+              value={note}
+              onChange={(e) => {
+                setRefineError("");
+                setNote(e.target.value);
+              }}
+              maxLength={1200}
+              disabled={busy || refining}
+            />
+            {refineError && (
+              <div id="refine-message">
+                <ErrorNotice message={refineError} />
+              </div>
+            )}
+          </div>
+          <Button variant="secondary" type="submit" disabled={busy || !note.trim()} busy={refining}>
             Refine suggestion
           </Button>
         </form>

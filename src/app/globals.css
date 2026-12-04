@@ -1746,7 +1746,7 @@ input[type="checkbox"] {
 }
 .revision-bar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 24px;
   padding: 24px;
   margin-top: 24px;
@@ -1756,11 +1756,15 @@ input[type="checkbox"] {
 }
 .revision-intro {
   display: flex;
-  gap: 14px;
-  align-items: center;
-  flex-shrink: 0;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  flex: 0 0 auto;
 }
 .revision-intro h2 {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
   font-size: 18px;
   margin: 0;
   letter-spacing: 0;
@@ -2453,10 +2457,6 @@ input[type="checkbox"] {
   }
   .revision-bar {
     gap: 20px;
-    flex-wrap: wrap;
-  }
-  .revision-intro {
-    flex-basis: 100%;
   }
   .trip-navigation {
     flex-wrap: wrap;
@@ -2628,6 +2628,15 @@ input[type="checkbox"] {
   }
   .revision-input-row > .button {
     flex: 1;
+    min-width: 0;
+  }
+  .revision-intro {
+    flex-basis: min(35%, 9rem);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .revision-intro > .button {
+    max-width: 100%;
   }
   .saved-trip {
     gap: 16px;
@@ -2847,7 +2856,7 @@ input[type="checkbox"] {
   }
   .revision-bar {
     padding: 20px 16px;
-    gap: 16px;
+    gap: 12px;
   }
   .revision-intro h2 {
     font-size: 17px;

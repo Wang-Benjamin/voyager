@@ -1,14 +1,13 @@
-import { placePricing } from "./place-pricing";
 import {
   activityCostRange,
   appointmentConflict,
-  clock,
   minutes,
+  moneyRange,
   totals,
   warnings,
 } from "../domain/itinerary";
 import type { Activity, Itinerary, PlaceCandidate, TripDay } from "../domain/schema";
-import { googleRoute, haversine } from "./google";
+import { googleRoute } from "./google";
 import { revisionConditions, type ModelOutput } from "./model-input";
 
 export class RevisionConflict extends Error {}
@@ -265,6 +264,8 @@ export function applyRevisionEdits(
       typeof edit.target === "string" && /^s[1-9]\d*$/.test(edit.target)
         ? original.activities[Number(edit.target.slice(1)) - 1]
         : undefined;
+    if (target && request.keptPlaces.has(target.id) && edit.candidateId !== "existing")
+      return fail("The proposal must retain " + target.name + ".");
     if (target?.keepPlaceAndTime) return fail(appointmentConflict(target));
     if (
       (edit.target !== null && !target) ||
@@ -282,6 +283,19 @@ export function applyRevisionEdits(
       throw new RevisionConflict(
         "The proposal would replace or remove an original stop on " + original.date + ".",
       );
+    if (edit.candidateId === "coffeeBreak") {
+      if (target) return fail("A coffee break must be added in an open slot.");
+      activities.push(coffeeBreak(edit));
+      continue;
+    }
+    if (
+      target &&
+      request.remaining.some((c) => costGoal.test(c)) &&
+      (hasReservation(target) || (edit.candidateId === "remove" && !optionalUnpaid(target)))
+    )
+      return fail("The proposed cost change would affect a protected stop: " + target.name + ".");
+    if (edit.candidateId === "remove" && request.walking)
+      return fail("A walking adjustment must retain the number of visits.");
     if (edit.candidateId === "existing" || edit.candidateId === "remove") {
       if (!target)
         throw new RevisionConflict(
@@ -314,51 +328,18 @@ export function applyRevisionEdits(
   };
 }
 
-export function setFirstTime(day: TripDay, request: Request) {
-  if (!request.first) return day;
-  const activities = [...day.activities];
-  if (!activities.length) return fail("There is no first stop on " + day.date + ".");
-  let time = request.first.time;
-  for (const [index, activity] of activities.entries()) {
-    const start =
-      index === 0 && request.first.exact ? time : Math.max(time, minutes(activity.startTime));
-    if (start + activity.duration > 1440)
-      return fail("The delayed activities would extend past midnight.");
-    if (start !== minutes(activity.startTime)) {
-      if (activity.keepPlaceAndTime) return fail(appointmentConflict(activity));
-      if (request.locked.has(activity.id))
-        return fail("The requested start conflicts with the fixed time for " + activity.name + ".");
-      activities[index] = { ...activity, startTime: clock(start) };
-    }
-    time = start + activity.duration;
-  }
-  return { ...day, activities };
-}
-
 export const costGoal =
   /^(?:find cheaper options|reduce (?:the )?costs?|spend less|make (?:it|the day|this day) cheaper)(?: (?:while )?(?:keeping|retaining|preserving) the (?:current|same) schedule)?$/i;
 export const coffeeGoal = /^add (?:a |an? extra )?coffee break$/i;
 
-export function addCoffeeBreak(day: TripDay) {
-  // Leave existing visits in place and reserve an unbooked 20-minute break.
-  const duration = 20;
-  const times = day.activities.map((activity) => minutes(activity.startTime) + activity.duration);
-  const index = times.findIndex(
-    (time, i) =>
-      time + duration <= (day.activities[i + 1] ? minutes(day.activities[i + 1].startTime) : 1440),
-  );
-  const start = day.activities.length ? times[index] : 600;
-  if (start === undefined || day.activities.length >= 12)
-    return fail(
-      "There is no room for a coffee break on " + day.date + " without moving an existing visit.",
-    );
-  const activity: Activity = {
+function coffeeBreak(edit: Edit): Activity {
+  return {
     id: crypto.randomUUID(),
     name: "Coffee break",
     category: "food",
     description: "Time for coffee. Choose a café nearby.",
-    startTime: clock(start),
-    duration,
+    startTime: edit.startTime,
+    duration: edit.duration,
     cost: null,
     costBasis: "person",
     costStatus: "unknown",
@@ -370,83 +351,29 @@ export function addCoffeeBreak(day: TripDay) {
     openingHours: null,
     sources: [],
   };
-  return {
-    ...day,
-    activities: [...day.activities, activity].sort((a, b) =>
-      a.startTime.localeCompare(b.startTime),
-    ),
-  };
 }
 
-export function lowerCostSwap(
-  trip: Itinerary,
-  day: TripDay,
-  request: Request,
-  candidates: PlaceCandidate[],
-  create: (old: Activity, place: PlaceCandidate) => Activity,
-  replacements: { from: string; to: string }[],
-) {
-  const { travelers, currency } = trip.input;
-  const eligible = day.activities.filter(
-    (a) =>
-      !request.keepPlaces &&
-      !request.locked.has(a.id) &&
-      !request.keptPlaces.has(a.id) &&
-      (!request.first || a !== day.activities[0]),
+function hasReservation(activity: Activity) {
+  return /\b(?:booked|reserved|reservation confirmed|prepaid|already paid|paid in advance|ticket purchased|non[- ]refundable)\b/i.test(
+    activity.name + " " + activity.description,
   );
-  if (!eligible.length)
-    return (
-      "No eligible stop on " +
-      day.date +
-      " can be replaced while preserving the requested places and times."
-    );
-  const unused = candidates.filter(
-    (p) =>
-      !day.activities.some(
-        (a) =>
-          a.placeId === p.id ||
-          (p.googlePlaceId && a.googlePlaceId === p.googlePlaceId) ||
-          a.name === p.name,
-      ),
+}
+
+// The activity model has no payment ledger. Require an explicit note for removal.
+function optionalUnpaid(activity: Activity) {
+  const notes = activity.description
+    .toLowerCase()
+    .split(/[,;.!:\n]+/)
+    .map((note) => note.trim());
+  return (
+    !hasReservation(activity) &&
+    !notes.some((note) => /^(?:paid|ticket paid|paid in full)$/.test(note)) &&
+    !/\b(?:required|must keep|not optional|mandatory|deposit|booking|reservation)\b/i.test(
+      activity.description,
+    ) &&
+    notes.some((note) => /^(?:optional|optional (?:stop|visit|activity))$/.test(note)) &&
+    notes.some((note) => /^(?:unpaid|not yet paid|pay on arrival)$/.test(note))
   );
-  let best: { old: Activity; next: Activity; saving: number; sameCategory: boolean } | undefined;
-  for (const old of eligible) {
-    const before = activityCostRange(old, travelers, currency);
-    if (!before || before.currency !== currency) continue;
-    for (const place of unused) {
-      if ((place.category === "food") !== (old.category === "food")) continue;
-      const after = activityCostRange(placePricing(place), travelers, currency);
-      if (!after || after.currency !== currency || after.max === null || after.max >= before.min)
-        continue;
-      const saving = before.min - after.max;
-      const sameCategory = place.category === old.category;
-      if (
-        best &&
-        (Number(best.sameCategory) > Number(sameCategory) ||
-          (best.sameCategory === sameCategory && best.saving >= saving))
-      )
-        continue;
-      const next = create(old, place);
-      if (
-        scheduleIssue(trip, {
-          ...day,
-          activities: day.activities.map((a) => (a === old ? next : a)),
-        })
-      )
-        continue;
-      best = { old, next, saving, sameCategory };
-    }
-  }
-  if (!best)
-    return (
-      "No available alternative that fits the schedule has a confirmed price below an eligible stop’s estimate in " +
-      currency +
-      " on " +
-      day.date +
-      "."
-    );
-  replacements.push({ from: best.old.id, to: best.next.id });
-  return { ...day, activities: day.activities.map((a) => (a === best.old ? best.next : a)) };
 }
 
 export function checkRequestedGoals(
@@ -496,6 +423,41 @@ export function checkRequestedGoals(
       const added = proposed.activities.filter(
         (a) => !original.activities.some((b) => a.id === b.id),
       );
+      if (removed.length === 1) {
+        const old = removed[0];
+        const price = activityCostRange(old, trip.input.travelers, trip.input.currency);
+        if (
+          !added.length &&
+          optionalUnpaid(old) &&
+          price?.currency === trip.input.currency &&
+          price.min > 0 &&
+          !old.keepPlaceAndTime
+        ) {
+          verifiedGoals.push(
+            "One fewer stop: remove " +
+              old.name +
+              ". Estimated group cost reduction: " +
+              moneyRange(price.min, price.max, price.currency) +
+              ".",
+          );
+          return { before: before.estimates[0], after: after.estimates[0] };
+        }
+        if (
+          !price &&
+          added.length === 1 &&
+          added[0].costStatus === "source" &&
+          activityCostRange(added[0], trip.input.travelers, trip.input.currency)?.max === 0 &&
+          replacements.some((p) => p.from === old.id && p.to === added[0].id)
+        ) {
+          verifiedGoals.push(
+            added[0].name +
+              " is free. The price of " +
+              old.name +
+              " is unknown, so net savings cannot be confirmed.",
+          );
+          return { before: before.estimates[0], after: after.estimates[0] };
+        }
+      }
       const oldPrices = totals({ ...trip, days: [{ ...original, activities: removed }] });
       const newPrices = totals({ ...trip, days: [{ ...proposed, activities: added }] });
       const pair = replacements.flatMap(({ from, to }) => {
@@ -511,6 +473,23 @@ export function checkRequestedGoals(
           ? [{ old, next }]
           : [];
       })[0];
+      if (pair) {
+        const rangeLabel = (a: Activity) => {
+          const r = activityCostRange(a, trip.input.travelers, trip.input.currency)!;
+          return moneyRange(r.min, r.max, r.currency);
+        };
+        verifiedGoals.push(
+          "Group estimate: " +
+            pair.old.name +
+            " " +
+            rangeLabel(pair.old) +
+            " → " +
+            pair.next.name +
+            " " +
+            rangeLabel(pair.next) +
+            ".",
+        );
+      }
       const incomplete =
         oldPrices.unknown > 0 || newPrices.unknown > 0 || newPrices.totalMax === null;
       if (
@@ -543,27 +522,12 @@ export function scheduleIssue(
   )?.message;
 }
 
-function approximate(activities: Activity[]) {
-  return activities
-    .slice(1)
-    .reduce(
-      (sum, a, i) =>
-        sum +
-        (activities[i].location && a.location
-          ? haversine(activities[i].location!, a.location)
-          : Infinity),
-      0,
-    );
-}
-
-export async function shorterWalk(
+export async function verifyWalking(
   trip: Itinerary,
   original: TripDay,
   day: TripDay,
-  request: Request,
-  alternatives: () => Promise<PlaceCandidate[]>,
-  replace: (old: Activity, place: PlaceCandidate) => Activity,
   signal?: AbortSignal,
+  previousSuggestion?: TripDay,
 ) {
   const unavailable =
     "Walking distance could not be verified for " +
@@ -591,117 +555,30 @@ export async function shorterWalk(
   if (!baseline) return fail(unavailable);
   const total = (legs: typeof baseline.legs) => legs.reduce((sum, l) => sum + l.meters, 0);
   const before = total(baseline.legs);
-  const options: Activity[][] = [];
-  let missingRoute = false;
-  const movable = (a: Activity) =>
-    !request.locked.has(a.id) && !(request.first && a.id === day.activities[0].id);
-  async function compare() {
-    const ranked = options
-      .filter((activities) => !scheduleIssue(trip, { ...day, activities }))
-      .sort((a, b) => approximate(a) - approximate(b));
-    // Bound billed Routes requests. Straight-line distance ranks trials only.
-    for (const activities of ranked.slice(0, 3)) {
-      const route = await measure(activities);
-      if (!route) {
-        missingRoute = true;
-        continue;
-      }
-      const after = total(route.legs);
-      if (after < before && !scheduleIssue(trip, { ...day, activities }, route.legs))
-        return {
-          day: { ...day, activities },
-          walking: {
-            beforeMeters: before,
-            afterMeters: after,
-            beforeMinutes: baseline!.legs.reduce((n, l) => n + l.minutes, 0),
-            afterMinutes: route.legs.reduce((n, l) => n + l.minutes, 0),
-          },
-          summary: day.date + " walking route: " + before + " m → " + after + " m.",
-        };
-    }
+  const route = await measure(day.activities);
+  if (!route) return fail(unavailable);
+  const after = total(route.legs);
+  if (previousSuggestion) {
+    const prior = await measure(previousSuggestion.activities);
+    if (!prior) return fail(unavailable);
+    if (after >= total(prior.legs))
+      return fail(
+        "The proposed route does not reduce walking further than the current suggestion on " +
+          day.date +
+          ".",
+      );
   }
-  if (
-    !request.differentOrder &&
-    day.activities.some(
-      (a, i) =>
-        a.placeId !== original.activities[i]?.placeId || a.id !== original.activities[i]?.id,
-    )
-  )
-    options.push(day.activities);
-  for (const [i, a] of day.activities.entries()) {
-    if (!movable(a)) continue;
-    for (let j = i + 1; j < day.activities.length; j++) {
-      const b = day.activities[j];
-      if (!movable(b)) continue;
-      const order = [...day.activities];
-      order[i] = { ...b, startTime: a.startTime };
-      order[j] = { ...a, startTime: b.startTime };
-      options.push(order);
-    }
-  }
-  const reordered = await compare();
-  if (reordered) return { ...reordered, replacement: undefined };
-  // Restoring a rejected replacement can bring us back to the original stops.
-  // Try moving a visit across two or more movable slots, leaving appointments in place.
-  if (request.keptPlaces.size || request.differentOrder) {
-    options.length = 0;
-    const slots = day.activities
-      .map((a, index) => (movable(a) ? index : -1))
-      .filter((index) => index >= 0);
-    for (const [from] of slots.entries()) {
-      for (const [to] of slots.entries()) {
-        if (Math.abs(to - from) < 2) continue;
-        const visits = slots.map((i) => day.activities[i]);
-        visits.splice(to, 0, visits.splice(from, 1)[0]);
-        const order = [...day.activities];
-        slots.forEach((slot, i) => {
-          order[slot] = { ...visits[i], startTime: day.activities[slot].startTime };
-        });
-        options.push(order);
-      }
-    }
-    const moved = await compare();
-    if (moved) return { ...moved, replacement: undefined };
-  }
-  if (request.keepPlaces)
-    return fail(
-      missingRoute
-        ? unavailable
-        : "No shorter feasible walking order was found using the original stops on " +
-            day.date +
-            ".",
-    );
-  options.length = 0;
-  signal?.throwIfAborted();
-  const places = await alternatives();
-  for (const [i, a] of day.activities.entries()) {
-    if (!movable(a) || request.keptPlaces.has(a.id)) continue;
-    for (const p of places) {
-      if (
-        !p.location ||
-        p.category !== a.category ||
-        day.activities.some(
-          (x) => x.placeId === p.id || (p.googlePlaceId && x.googlePlaceId === p.googlePlaceId),
-        )
-      )
-        continue;
-      const order = [...day.activities];
-      order[i] = replace(a, p);
-      options.push(order);
-    }
-  }
-  const replaced = await compare();
-  if (replaced) {
-    const index = replaced.day.activities.findIndex((a, i) => a.id !== day.activities[i].id);
-    return {
-      ...replaced,
-      replacement: { from: day.activities[index].id, to: replaced.day.activities[index].id },
-    };
-  }
-  if (missingRoute) return fail(unavailable);
-  return fail(
-    "No feasible shorter walking route was found for " +
-      day.date +
-      " while preserving the fixed stops and times.",
-  );
+  const issue = scheduleIssue(trip, day, route.legs);
+  if (issue) return fail(issue);
+  if (after >= before)
+    return fail("The proposed route does not reduce walking on " + day.date + ".");
+  return {
+    walking: {
+      beforeMeters: before,
+      afterMeters: after,
+      beforeMinutes: baseline.legs.reduce((n, l) => n + l.minutes, 0),
+      afterMinutes: route.legs.reduce((n, l) => n + l.minutes, 0),
+    },
+    summary: day.date + " walking route: " + before + " m → " + after + " m.",
+  };
 }

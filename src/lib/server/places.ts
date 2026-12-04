@@ -16,18 +16,22 @@ export type PlaceCollection = {
   cacheStatus?: "hit" | "miss" | "shared";
 };
 const pending = new Map<string, Promise<PlaceCollection>>();
-export async function retrievePlaces(input: TripInput): Promise<PlaceCollection> {
+export async function retrievePlaces(
+  input: TripInput,
+  lowerCost = false,
+): Promise<PlaceCollection> {
   const key = JSON.stringify([
     input.destination.toLowerCase(),
     input.startDate,
+    lowerCost,
     [...input.interests].sort(),
   ]);
   const existing = pending.get(key);
   if (existing) return { ...(await existing), cacheStatus: "shared" };
-  const task = googlePlaces(input).catch((error: unknown) => {
+  const task = googlePlaces(input, lowerCost).catch((error: unknown) => {
     if (!googleUnavailable(error)) throw error;
     reportGoogleFallback("planning");
-    return geoPlaces(input);
+    return geoPlaces(input, lowerCost);
   });
   if (pending.size < 100) pending.set(key, task);
   try {

@@ -255,7 +255,7 @@ async function timezone(center: Location, date: string) {
   }
   return value.timeZoneId;
 }
-export async function googlePlaces(input: TripInput) {
+export async function googlePlaces(input: TripInput, lowerCost = false) {
   const key = required("GOOGLE_MAPS_SERVER_API_KEY");
   await consumeQuota("google_geocoding", limit("GOOGLE_GEOCODING_MONTHLY_LIMIT", 1000), "month");
   const url = new URL("https://maps.googleapis.com/maps/api/geocode/json");
@@ -302,6 +302,7 @@ export async function googlePlaces(input: TripInput) {
   const center = city.geometry.location;
   const interests = [
     ...new Set<Activity["category"]>([
+      ...(lowerCost ? (["nature"] as const) : []),
       ...(input.interests.length ? input.interests : (["sightseeing", "culture"] as const)),
       "food",
     ]),
@@ -312,7 +313,7 @@ export async function googlePlaces(input: TripInput) {
       interests.map(async (interest) => ({
         interest,
         places: await search({
-          textQuery: `${queries[interest]} in ${input.destination}`,
+          textQuery: `${lowerCost ? "free or low-cost " : ""}${queries[interest]} in ${input.destination}`,
           pageSize: 12,
           languageCode: "en",
           locationBias: {
@@ -330,7 +331,7 @@ export async function googlePlaces(input: TripInput) {
         !["CLOSED_PERMANENTLY", "CLOSED_TEMPORARILY"].includes(item.businessStatus ?? "")
       )
         unique.set(item.id, candidate(item, result.interest));
-  if (unique.size < 3)
+  if (!lowerCost && unique.size < 3)
     throw new AppError(
       422,
       "INSUFFICIENT_PLACES",
