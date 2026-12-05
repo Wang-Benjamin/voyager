@@ -654,17 +654,25 @@ test("AI review is scoped, discardable, and preserves unaffected days", async ({
   await page.getByRole("button", { name: /^Day 1\b/ }).click();
   await expect(page.locator(".timeline-item").first()).toContainText("09:15");
 });
-async function previewFixtureDelay(page: Page) {
-  // Stub only the initial review so subsequent actions use their own request handlers.
+async function mockDelayProposals(page: Page, times: number) {
   await page.route(
     "**/api/planner/revise",
     async (route) => {
-      const { itinerary, dayIds }: { itinerary: Itinerary; dayIds: string[] } = route
-        .request()
-        .postDataJSON();
+      const {
+        itinerary,
+        dayIds,
+        refinement,
+      }: {
+        itinerary: Itinerary;
+        dayIds: string[];
+        refinement?: { days: Itinerary["days"] };
+      } = route.request().postDataJSON();
       const [dayId] = dayIds;
+      const currentDay = refinement?.days.find((day) => day.id === dayId);
+      if (currentDay)
+        itinerary.days = itinerary.days.map((day) => (day.id === dayId ? currentDay : day));
       const first = itinerary.days.find((day) => day.id === dayId)!.activities[0];
-      first.startTime = clock(minutes(first.startTime) + 15);
+      first.startTime = clock(minutes(first.startTime) + (refinement ? 5 : 15));
       await route.fulfill({
         json: {
           kind: "proposal",
@@ -676,8 +684,11 @@ async function previewFixtureDelay(page: Page) {
         },
       });
     },
-    { times: 1 },
+    { times },
   );
+}
+async function previewFixtureDelay(page: Page) {
+  await mockDelayProposals(page, 1);
   await page
     .getByLabel("What would you like to change?", { exact: true })
     .fill("Delay the first stop by 15 minutes");
@@ -732,6 +743,7 @@ test("ambiguous requests stay beneath their input and retain the current preview
   await expect(dialog.getByRole("table")).toHaveText(comparison, { useInnerText: true });
 });
 test("two refinements apply and undo as one edit", async ({ page }) => {
+  await mockDelayProposals(page, 3);
   await previewDelay(page);
   const dialog = page.getByRole("dialog");
   for (const expected of ["09:20", "09:25"]) {
@@ -1041,7 +1053,7 @@ test("Chicago revision comparisons fit a narrow dialog and explain missing estim
   );
   await dialog.getByText("Discard changes").click();
   await page.unroute("**/api/planner/revise");
-  await review("Delay the first stop by 15 minutes");
+  await previewFixtureDelay(page);
   await expect(dialog).toContainText("09:00 → 09:15");
   await expect(dialog).toContainText("Requested start met");
 });
