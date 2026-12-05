@@ -1012,7 +1012,8 @@ test("Chicago revision comparisons fit a narrow dialog and explain missing estim
       },
     });
   });
-  await review("Less walking, but keep lunch at The Dearborn at 12:30");
+  await page.getByRole("button", { name: "Reduce walking", exact: true }).click();
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await expect(dialog).toContainText("5,000 m → 4,000 m (−1,000 m)");
   await expect(dialog).toContainText("6 min → 6 min (no change)");
   await expect(dialog).toContainText("Kept The Dearborn at 12:30");
@@ -1027,7 +1028,12 @@ test("Chicago revision comparisons fit a narrow dialog and explain missing estim
       (el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth,
     ),
   ).toBe(true);
-  await dialog.getByText("Discard changes").click();
+  await dialog.getByRole("button", { name: "Apply changes" }).click();
+  const draftDays = () =>
+    page.evaluate(() => JSON.parse(sessionStorage.getItem("voyager:draft:v1")!).days);
+  await expect.poll(draftDays).toEqual([updated, ...trip.days.slice(1)]);
+  await page.getByRole("button", { name: "Undo LLM changes" }).click();
+  await expect.poll(draftDays).toEqual(trip.days);
   await review("Compare the budget");
   await expect(dialog).toContainText("Day estimate (USD)");
   await expect(dialog).toContainText(

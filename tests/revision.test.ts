@@ -861,6 +861,139 @@ describe("review and apply scoped changes", () => {
     );
     expect(result.proposal.days[0].activities[1]).toEqual(day.activities[1]);
   });
+  it.each(["alternative", "reorder", "no change", "repeat requested"] as const)(
+    "checks other days before measuring walking routes: %s",
+    async (scenario) => {
+      const trip = fixture(),
+        [day, other] = trip.days;
+      const duplicate = {
+        ...demoCandidates("Lisbon")!.candidates[0],
+        id: "best",
+        name: "Riverside Park",
+        address: "20 River Road",
+        location: { lat: 41.88, lng: -87.615 },
+        category: "sightseeing" as const,
+      };
+      Object.assign(other.activities[0], {
+        name: duplicate.name,
+        address: duplicate.address,
+        placeId: scenario === "alternative" ? null : duplicate.id,
+        location: duplicate.location,
+      });
+      const different = {
+        ...duplicate,
+        id: "second",
+        address: "120 River Road",
+        location: { lat: 41.88, lng: -87.616 },
+      };
+      const snapshot = structuredClone(trip);
+      vi.mocked(places.retrievePlaces).mockResolvedValue({
+        candidates: scenario === "alternative" ? [duplicate, different] : [duplicate],
+        timezone: "UTC",
+        center: duplicate.location,
+      });
+      vi.spyOn(google, "googleRoute").mockImplementation(async (stops) => {
+        const meters = stops.some((a) => a.location?.lng === duplicate.location.lng)
+          ? 10
+          : stops.some((a) => a.location?.lng === different.location.lng)
+            ? 50
+            : scenario === "reorder" && stops.some((a, i) => a.id !== day.activities[i]?.id)
+              ? 70
+              : 100;
+        return {
+          status: "live",
+          path: [],
+          legs: stops
+            .slice(1)
+            .map((a, i) => ({ fromId: stops[i].id, toId: a.id, meters, minutes: 1 })),
+        };
+      });
+      if (scenario === "reorder")
+        modelDecision = { kind: "no_change", message: "No alternatives." };
+      if (scenario === "repeat requested") suggest([change("s1", "09:00", "p1")]);
+      const result = await reviseTrip(
+        trip,
+        [day.id],
+        scenario === "repeat requested"
+          ? "Reduce walking, but revisit Riverside Park"
+          : "Reduce walking",
+      );
+      const sent = JSON.parse(String(vi.mocked(http.providerJson).mock.calls[0][1]?.body));
+      const payload = JSON.parse(sent.messages[1].content);
+      expect(payload.candidates.map((p: { name: string }) => p.name)).toEqual(
+        scenario === "alternative" || scenario === "repeat requested" ? [duplicate.name] : [],
+      );
+      expect(trip).toEqual(snapshot);
+      if (scenario === "no change") {
+        expect(result).toMatchObject({
+          kind: "no_change",
+          message: expect.stringContaining("does not reduce walking"),
+        });
+        return;
+      }
+      if (result.kind !== "proposal") throw Error(result.message);
+      expect(result.proposal.days.slice(1)).toEqual(snapshot.days.slice(1));
+      const stops = result.proposal.days[0].activities;
+      if (scenario === "reorder")
+        expect(stops.map((a) => a.id).sort()).toEqual(day.activities.map((a) => a.id).sort());
+      else
+        expect(
+          stops.some(
+            (a) => a.placeId === (scenario === "alternative" ? different.id : duplicate.id),
+          ),
+        ).toBe(true);
+    },
+  );
+  it("tries another candidate when two selected days propose the same new place", async () => {
+    const trip = fixture(),
+      [first, second] = trip.days;
+    const sources = demoCandidates("Lisbon")!.candidates;
+    const shared = {
+      ...sources[0],
+      id: "shared",
+      name: "Shared Gallery",
+      address: "1 Example Street",
+      location: { lat: 41.88, lng: -87.621 },
+      category: "sightseeing" as const,
+    };
+    const alternative = {
+      ...shared,
+      id: "unique",
+      name: "Other Gallery",
+      address: "2 Example Street",
+      location: { lat: 41.88, lng: -87.622 },
+    };
+    second.activities = first.activities.map((a, i) => ({ ...a, id: second.activities[i].id }));
+    first.activities.slice(1).forEach((a) => (a.keepPlaceAndTime = true));
+    second.activities.slice(1).forEach((a) => (a.keepPlaceAndTime = true));
+    vi.mocked(places.retrievePlaces).mockResolvedValue({
+      candidates: [shared, alternative],
+      timezone: "UTC",
+      center: shared.location,
+    });
+    vi.spyOn(google, "googleRoute").mockImplementation(async (stops) => ({
+      status: "live",
+      path: [],
+      legs: stops.slice(1).map((a, i) => ({
+        fromId: stops[i].id,
+        toId: a.id,
+        meters:
+          stops[0].location?.lng === shared.location.lng
+            ? 30
+            : stops[0].location?.lng === alternative.location.lng
+              ? 50
+              : 100,
+        minutes: 1,
+      })),
+    }));
+    suggest([change("s1", "09:00", "p1")], [change("s1", "09:00", "p1")]);
+    const result = await reviseTrip(trip, [first.id, second.id], "Reduce walking");
+    if (result.kind !== "proposal") throw Error(result.message);
+    expect(result.proposal.days.slice(0, 2).map((d) => d.activities[0].placeId)).toEqual([
+      shared.id,
+      alternative.id,
+    ]);
+  });
   it("treats a Google route with a missing leg distance as unverifiable", async () => {
     vi.stubEnv("APP_MODE", "connected");
     vi.stubEnv("GOOGLE_MAPS_SERVER_API_KEY", "mock-routes-key");

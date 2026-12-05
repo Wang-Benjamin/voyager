@@ -54,6 +54,8 @@ import {
   coffeeEdit,
   isCoffeePlace,
   walkingTrials,
+  alreadyScheduled,
+  addedRepeat,
   costEdit,
   costGoal,
   applyRevisionEdits,
@@ -852,9 +854,24 @@ export async function reviseTrip(
         }
       }
     }
+    const repeatRequest = [...(refinement?.history ?? []), feedback].join("; ");
+    const walkingDays = selected.filter((day) => requests.get(day.id)?.walking);
+    const modelCandidates =
+      walkingDays.length === selected.length
+        ? candidates.filter((place) =>
+            walkingDays.some(
+              (day) =>
+                !alreadyScheduled(
+                  { ...place, placeId: place.id, googlePlaceId: place.googlePlaceId ?? null },
+                  trip.days.filter((other) => other.id !== day.id),
+                  repeatRequest,
+                ),
+            ),
+          )
+        : candidates;
     const output = await askModel(
       trip.input,
-      candidates,
+      modelCandidates,
       selected.map((d) => d.date),
       {
         trip,
@@ -927,6 +944,23 @@ export async function reviseTrip(
       output.days = patches;
       output.kind = "proposal";
     }
+    if (
+      output.kind === "no_change" &&
+      !refinement &&
+      walkingDays.length === selected.length &&
+      walkingDays.every((day) => {
+        const request = requests.get(day.id)!;
+        return !request.first && !request.remaining.length;
+      })
+    ) {
+      output.kind = "proposal";
+      output.days = walkingDays.map((day) => ({
+        date: day.date,
+        title: day.title,
+        conditions: { fixedStops: [], firstStart: null, lessWalking: false, walkingSubject: null },
+        activities: [],
+      }));
+    }
     if ((output.kind === "clarification" || output.kind === "no_change") && output.message)
       return { kind: output.kind, message: output.message };
     validatingProposal = true;
@@ -966,6 +1000,7 @@ export async function reviseTrip(
         ),
       );
     }
+    const confirmedDays = new Map<string, Itinerary["days"][number]>();
     for (const original of selected) {
       const baseDay = baseline.days.find((d) => d.id === original.id)!;
       const prior = refinement?.conditions[original.id];
@@ -1004,12 +1039,38 @@ export async function reviseTrip(
         );
       }
       if (request.walking) {
-        if (
-          request.differentOrder &&
-          day.activities.every((a, i) => a.id === original.activities[i]?.id)
-        )
+        const otherDays = trip.days
+          .filter((d) => d.id !== day.id)
+          .map(
+            (d) =>
+              confirmedDays.get(d.id) ??
+              (requests.has(d.id) && !requests.get(d.id)?.walking ? (changes.get(d.id) ?? d) : d),
+          );
+        const eligible = candidates.filter(
+          (place) =>
+            !alreadyScheduled(
+              { ...place, placeId: place.id, googlePlaceId: place.googlePlaceId ?? null },
+              otherDays,
+              repeatRequest,
+            ),
+        );
+        const canTryAlternatives = !refinement && !request.first && !request.remaining.length;
+        const alternatives = (
+          canTryAlternatives
+            ? walkingTrials(trip, original, day, request, eligible, (p, a) => ({
+                ...activityFromPlace(p, { ...a, description: "", cost: null }),
+                ...placePricing(p),
+              }))
+            : [day]
+        ).filter(
+          (trial) =>
+            !addedRepeat(original, trial, otherDays, repeatRequest) &&
+            (!request.differentOrder ||
+              trial.activities.some((a, i) => a.id !== original.activities[i]?.id)),
+        );
+        if (!alternatives.length)
           throw new RevisionConflict(
-            "The proposal keeps the same visiting order on " + day.date + ".",
+            "No eligible shorter walking route was found on " + day.date + ".",
           );
         const result = await verifyWalking(
           trip,
@@ -1017,12 +1078,7 @@ export async function reviseTrip(
           day,
           options.signal,
           furtherWalking.has(original.id) ? original : undefined,
-          !refinement && !request.first && !request.remaining.length
-            ? walkingTrials(trip, original, day, request, candidates, (p, a) => ({
-                ...activityFromPlace(p, { ...a, description: "", cost: null }),
-                ...placePricing(p),
-              }))
-            : undefined,
+          alternatives,
         );
         if (day !== result.day) {
           day = result.day;
@@ -1094,6 +1150,7 @@ export async function reviseTrip(
       const issue = scheduleIssue(trip, day);
       if (issue) throw new RevisionConflict(issue);
       changes.set(day.id, day);
+      confirmedDays.set(day.id, day);
     }
     if (
       selected.every(
@@ -1111,6 +1168,16 @@ export async function reviseTrip(
         (d) => changes.get(d.id) ?? refinement?.days.find((prior) => prior.id === d.id) ?? d,
       ),
     });
+    for (const day of proposal.days.filter((d) => requests.get(d.id)?.walking)) {
+      const original = baseline.days.find((d) => d.id === day.id)!;
+      const repeat = addedRepeat(
+        original,
+        day,
+        proposal.days.filter((d) => d.id !== day.id),
+        repeatRequest,
+      );
+      if (repeat) throw new RevisionConflict(repeat.name + " is already scheduled on another day.");
+    }
     const conflict = checkAppointments(baseline, proposal);
     if (conflict) throw new RevisionConflict(conflict);
     return {

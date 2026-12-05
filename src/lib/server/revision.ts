@@ -686,6 +686,58 @@ function availablePlace(day: TripDay, place: PlaceCandidate) {
   );
 }
 
+type ScheduledPlace = Pick<Activity, "name" | "address" | "location" | "placeId" | "googlePlaceId">;
+
+function sameScheduledPlace(a: ScheduledPlace, b: ScheduledPlace) {
+  if (a.googlePlaceId && b.googlePlaceId) return a.googlePlaceId === b.googlePlaceId;
+  if (a.placeId && a.placeId === b.placeId) return true;
+  const normalize = (value: string) =>
+    value
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  if (normalize(a.name) !== normalize(b.name)) return false;
+  if (a.address.trim() && b.address.trim() && normalize(a.address) !== normalize(b.address))
+    return false;
+  if (a.location && b.location) return haversine(a.location, b.location) <= 75;
+  return Boolean(a.address.trim() && normalize(a.address) === normalize(b.address));
+}
+
+export function alreadyScheduled(place: ScheduledPlace, otherDays: TripDay[], feedback: string) {
+  const name = place.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const repeat = new RegExp(
+    "^(?:please\\s+)?(?:(?:revisit|visit again)\\s+" +
+      name +
+      "(?![\\p{L}\\p{N}])|visit\\s+" +
+      name +
+      "\\s+again\\b)",
+    "iu",
+  );
+  const requested = feedback
+    .split(/[,;.!?]|\band\b|\bbut\b/i)
+    .some((clause) => repeat.test(clause.trim()));
+  return (
+    !requested &&
+    otherDays.some((day) => day.activities.some((stop) => sameScheduledPlace(stop, place)))
+  );
+}
+
+export function addedRepeat(
+  before: TripDay,
+  after: TripDay,
+  otherDays: TripDay[],
+  feedback: string,
+) {
+  return after.activities.find(
+    (stop) =>
+      !before.activities.some((existing) => existing.id === stop.id) &&
+      after.activities.filter((a) => sameScheduledPlace(a, stop)).length >
+        before.activities.filter((a) => sameScheduledPlace(a, stop)).length &&
+      alreadyScheduled(stop, otherDays, feedback),
+  );
+}
+
 // Only for a single walking objective. Rank trials cheaply, then measure actual routes.
 export function walkingTrials(
   trip: Itinerary,
