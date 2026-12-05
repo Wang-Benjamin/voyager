@@ -623,7 +623,7 @@ test("AI review is scoped, discardable, and preserves unaffected days", async ({
   await expect(page.locator(".timeline-item").first()).toContainText("09:15");
 });
 async function previewFixtureDelay(page: Page) {
-  // Lock and undo tests exercise real save requests with a deterministic revision proposal.
+  // Stub only the initial review so subsequent actions use their own request handlers.
   await page.route(
     "**/api/planner/revise",
     async (route) => {
@@ -806,9 +806,10 @@ test("Chicago refinement previews compare with the original and undo restores al
   await expect(page.getByRole("button", { name: "Undo LLM changes" })).toHaveCount(0);
 });
 test("failed refinement retains its preview and input until discarded", async ({ page }) => {
-  await previewDelay(page);
+  await sample(page);
   const snapshot = await page.evaluate(() => sessionStorage.getItem("voyager:draft:v1"));
   expect(snapshot).toBeTruthy();
+  await previewFixtureDelay(page);
   const dialog = page.getByRole("dialog");
   await page.route("**/api/planner/revise", (r) => r.abort());
   await dialog.getByLabel("Refinement request").fill("Move the park later");
