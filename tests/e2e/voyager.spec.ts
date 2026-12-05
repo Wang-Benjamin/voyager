@@ -567,10 +567,42 @@ test("quick suggestions fill the editable request and review uses the current da
     await submit.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("Coffee break");
+    await expect(dialog).toContainText("No nearby café could be scheduled");
     expect(requests[attempt]).toEqual({ feedback: "Add coffee break", dayIds: [dayId] });
     await dialog.getByRole("button", { name: "Discard changes" }).click();
   }
   expect(requests).toHaveLength(2);
+});
+test("coffee shortcut adds a named cafe and map stop, then undo restores the day", async ({
+  page,
+}) => {
+  const trip = makeDemoTrip(defaultTripInput())!;
+  const cafe = trip.days[0].activities.shift()!;
+  trip.days[0].activities[1].startTime = "15:00";
+  trip.days[0].activities[2].startTime = "18:00";
+  await page.addInitScript(
+    (t) => sessionStorage.setItem("voyager:draft:v1", JSON.stringify(t)),
+    trip,
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Add coffee break", exact: true }).click();
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(cafe.name);
+  await dialog.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.locator(".timeline-item").filter({ hasText: cafe.name })).toBeVisible();
+  await expect(page.getByRole("button", { name: new RegExp("Stop .*" + cafe.name) })).toBeVisible();
+  const days = () =>
+    page.evaluate(() => JSON.parse(sessionStorage.getItem("voyager:draft:v1")!).days);
+  expect((await days())[0].activities).toContainEqual(
+    expect.objectContaining({
+      placeId: cafe.placeId,
+      address: cafe.address,
+      location: cafe.location,
+    }),
+  );
+  await page.getByRole("button", { name: "Undo LLM changes" }).click();
+  await expect.poll(days).toEqual(trip.days);
 });
 test("reviews cheaper options from the shortcut or manual input, then applies and undoes the swap", async ({
   page,

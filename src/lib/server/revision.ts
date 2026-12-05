@@ -379,7 +379,7 @@ export function fitCoffee(day: TripDay, windows: ReturnType<typeof coffeeWindows
 export function isCoffeePlace(place: PlaceCandidate) {
   return (
     place.category === "food" &&
-    /(?:\bcaf[eé]s?(?!\p{L})|\bcoffee\b|\bespresso\b)/iu.test(place.name)
+    (place.isCafe || /(?:\bcaf[eé]s?(?!\p{L})|\bcoffee\b|\bespresso\b)/iu.test(place.name))
   );
 }
 
@@ -407,6 +407,7 @@ export function coffeeEdit(
     cost: null,
     costBasis: "person",
   });
+  let best: { edit: Edit; detour: number } | undefined;
   for (const place of cafes.sort(
     (a, b) => Number(b.id === preferred?.candidateId) - Number(a.id === preferred?.candidateId),
   )) {
@@ -424,18 +425,42 @@ export function coffeeEdit(
         next = day.activities[index + 1];
       if (!prev?.location || !next?.location) continue;
       const transfer = (from: Activity, to: Activity) =>
-        minutes(reflowDay([from, to], "00:00", [], trip.input.transport)[1].startTime) -
-        from.duration;
+        Math.ceil(
+          (1.3 * haversine(from.location!, to.location!)) /
+            { walk: 75, bicycle: 200, drive: 500, transit: 300 }[trip.input.transport],
+        );
       const start = minutes(w.start) + transfer(prev, visit);
-      const end = Math.min(minutes(w.end), minutes(next.startTime) - transfer(visit, next));
-      if (start + edit.duration > end) continue;
-      const startTime = clock(start);
-      const activities = day.activities.toSpliced(index + 1, 0, { ...visit, startTime });
-      if (!scheduleIssue(trip, { ...day, activities }))
-        return { ...edit, candidateId: place.id, startTime };
+      const end = Math.min(
+        minutes(next.startTime) - transfer(visit, next),
+        minutes(w.end) + transfer(prev, visit),
+      );
+      const weekday = new Date(day.date + "T12:00:00Z").getUTCDay();
+      const openings = place.hours
+        ?.filter((h) => h.weekday === weekday)
+        .map((h) => ({ opens: minutes(h.opens), closes: minutes(h.closes) })) ?? [
+        { opens: start, closes: end },
+      ];
+      const slot = openings
+        .map((h) => {
+          const at = Math.max(start, h.opens);
+          return {
+            startTime: clock(at),
+            duration: Math.min(edit.duration, Math.min(end, h.closes) - at),
+          };
+        })
+        .filter((s) => s.duration >= 5)
+        .sort((a, b) => b.duration - a.duration)[0];
+      if (!slot) continue;
+      const activities = day.activities.toSpliced(index + 1, 0, { ...visit, ...slot });
+      const detour =
+        haversine(prev.location, place.location!) +
+        haversine(place.location!, next.location) -
+        haversine(prev.location, next.location);
+      if ((!best || detour < best.detour) && !scheduleIssue(trip, { ...day, activities }))
+        best = { edit: { ...edit, candidateId: place.id, ...slot }, detour };
     }
   }
-  return edit;
+  return best?.edit ?? edit;
 }
 
 function coffeeBreak(edit: Edit): Activity {

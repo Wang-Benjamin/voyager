@@ -1,5 +1,5 @@
 import "server-only";
-import { googleRoute } from "./google";
+import { googleRoute, haversine } from "./google";
 import { placePricing } from "./place-pricing";
 import { z } from "zod";
 import { demoCandidates, makeDemoTrip } from "../domain/demo";
@@ -16,7 +16,7 @@ import {
   type Activity,
 } from "../domain/schema";
 import { isDemo, required } from "./config";
-import { retrievePlaces } from "./places";
+import { nearbyCafes, retrievePlaces } from "./places";
 import { retrievePlaces as geoCostPlaces } from "./geoapify";
 import {
   providerJson,
@@ -782,22 +782,25 @@ export async function reviseTrip(
         (r) =>
           !r.first && !r.walking && r.remaining.length === 1 && coffeeGoal.test(r.remaining[0]),
       );
-    const retrieved = isDemo()
-      ? (demoCandidates(trip.input.destination, true)?.candidates ?? [])
-      : (
-          await retrievePlaces(
-            trip.input,
-            [...requests.values()].some((r) => r.remaining.some((c) => costGoal.test(c))),
-          ).catch((error: unknown) => {
-            if (
-              (coffeeOnly || costOnly) &&
-              error instanceof AppError &&
-              error.code === "INSUFFICIENT_PLACES"
-            )
-              return { candidates: [] };
-            throw error;
-          })
-        ).candidates;
+    const searchCafes = coffeeOnly && !isDemo();
+    const retrieved = searchCafes
+      ? []
+      : isDemo()
+        ? (demoCandidates(trip.input.destination, true)?.candidates ?? [])
+        : (
+            await retrievePlaces(
+              trip.input,
+              [...requests.values()].some((r) => r.remaining.some((c) => costGoal.test(c))),
+            ).catch((error: unknown) => {
+              if (
+                (coffeeOnly || costOnly) &&
+                error instanceof AppError &&
+                error.code === "INSUFFICIENT_PLACES"
+              )
+                return { candidates: [] };
+              throw error;
+            })
+          ).candidates;
     const candidates = [...retrieved];
     const summaries: string[] = [];
     const review: Record<string, DayReview> = Object.fromEntries(
@@ -821,6 +824,34 @@ export async function reviseTrip(
           }),
       ),
     );
+
+    const lookupFailed = new Set<string>();
+    if (searchCafes) {
+      for (const day of selected) {
+        for (const slot of coffeeSlots[day.date]) {
+          const index = day.activities.findIndex(
+            (a) => clock(minutes(a.startTime) + a.duration) === slot.start,
+          );
+          const from = day.activities[index]?.location,
+            to = day.activities[index + 1]?.location;
+          if (!from || !to) continue;
+          const middle = { lat: (from.lat + to.lat) / 2, lng: (from.lng + to.lng) / 2 };
+          const centers = haversine(from, to) > 3500 ? [from, middle, to] : [middle];
+          for (const center of centers) {
+            options.signal?.throwIfAborted();
+            try {
+              for (const place of await nearbyCafes(center)) {
+                if (!candidates.some((p) => p.id === place.id))
+                  candidates.push({ ...place, isCafe: true });
+              }
+            } catch {
+              options.signal?.throwIfAborted();
+              lookupFailed.add(day.id);
+            }
+          }
+        }
+      }
+    }
     const output = await askModel(
       trip.input,
       candidates,
@@ -957,8 +988,19 @@ export async function reviseTrip(
           );
         summaries.push(
           addedCoffee.placeId
-            ? "Coffee break at " + addedCoffee.name + " at " + addedCoffee.startTime + "."
-            : "Coffee break at " + addedCoffee.startTime + " · location TBD.",
+            ? "Coffee break at " +
+                addedCoffee.name +
+                " at " +
+                addedCoffee.startTime +
+                "." +
+                (!addedCoffee.hours ? " Opening hours are unknown." : "") +
+                (addedCoffee.costStatus === "unknown" ? " Price unavailable." : "")
+            : "Coffee break at " +
+                addedCoffee.startTime +
+                " · location TBD. " +
+                (lookupFailed.has(day.id)
+                  ? "The nearby café search was unavailable."
+                  : "No nearby café could be scheduled within this gap."),
         );
       }
       if (request.walking) {

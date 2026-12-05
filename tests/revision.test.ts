@@ -49,6 +49,7 @@ beforeEach(() => {
     ...demoCandidates("Lisbon")!,
     center: { lat: 0, lng: 0 },
   });
+  vi.spyOn(places, "nearbyCafes").mockResolvedValue([]);
   const real = http.providerJson;
   vi.spyOn(http, "providerJson").mockImplementation(async (...args: Parameters<typeof real>) => {
     if (!args[0].includes("/chat/completions")) return real(...args);
@@ -608,16 +609,20 @@ describe("review and apply scoped changes", () => {
       const cafe = {
         ...demoCandidates("Lisbon")!.candidates[0],
         id: "test-cafe",
-        name: "Corner Café Chicago",
+        name: "The Roastery",
         category: "food" as const,
         location: day.activities[0].location,
         hours: null,
       };
-      vi.mocked(places.retrievePlaces).mockResolvedValue({
-        candidates: scenario === "named cafe" ? [cafe] : [],
-        timezone: "America/Chicago",
-        center: day.activities[0].location!,
-      });
+      const closed = {
+        ...cafe,
+        id: "closed",
+        name: "Closed Roastery",
+        hours: [{ weekday: 6, opens: "17:00", closes: "19:00" }],
+      };
+      vi.mocked(places.nearbyCafes).mockResolvedValue(
+        scenario === "named cafe" ? [closed, cafe] : [],
+      );
       const original = structuredClone(trip);
       suggest(scenario === "named cafe" ? [change(null, "09:10", "p1", 20)] : []);
       const result = await reviseTrip(trip, [day.id], "Add coffee break");
@@ -697,7 +702,7 @@ describe("review and apply scoped changes", () => {
   it("can plan an unlocated break when place search finds too few venues", async () => {
     const trip = fixture({ ...defaultTripInput(), startDate: "2026-12-05", endDate: "2026-12-07" }),
       day = trip.days[0];
-    vi.mocked(places.retrievePlaces).mockRejectedValue(
+    vi.mocked(places.nearbyCafes).mockRejectedValue(
       new AppError(422, "INSUFFICIENT_PLACES", "Too few matches."),
     );
     suggest([]);

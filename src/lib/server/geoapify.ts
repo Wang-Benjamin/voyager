@@ -49,6 +49,37 @@ async function geo(path: string, params: Record<string, string>) {
   );
   return providerJson<Features>(url.toString());
 }
+export async function geoCafes(center: Location): Promise<PlaceCandidate[]> {
+  const result = await geo("/v2/places", {
+    categories: "catering.cafe",
+    filter: `circle:${center.lng},${center.lat},2000`,
+    bias: `proximity:${center.lng},${center.lat}`,
+    limit: "12",
+  });
+  return result.features.flatMap(({ properties: p }) => {
+    if (!p.place_id || !p.name || typeof p.lat !== "number" || typeof p.lon !== "number") return [];
+    const raw = p.datasource?.raw?.opening_hours;
+    const openingHours = typeof raw === "string" ? raw.slice(0, 500) : null;
+    return [
+      {
+        id: p.place_id,
+        name: p.name.slice(0, 160),
+        category: "food",
+        address: (p.formatted ?? "").slice(0, 300),
+        location: { lat: p.lat, lng: p.lon },
+        openingHours,
+        hours: parseWeeklyHours(openingHours),
+        source: {
+          id: p.place_id,
+          provider: "geoapify",
+          retrievedAt: new Date().toISOString(),
+          url: null,
+        },
+      },
+    ];
+  });
+}
+
 export async function resolvePlace(
   name: string,
   address: string,

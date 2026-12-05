@@ -212,6 +212,7 @@ export type PlanSummary = Pick<Itinerary, "id" | "title" | "input" | "updatedAt"
   activityCount: number;
 };
 export type PlaceCandidate = {
+  isCafe?: boolean;
   id: string;
   googlePlaceId?: string;
   name: string;

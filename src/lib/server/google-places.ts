@@ -165,6 +165,30 @@ function candidate(value: z.infer<typeof place>, category: Activity["category"])
     },
   };
 }
+export async function googleCafes(center: Location) {
+  const places = parse(
+    z.object({ places: z.array(place).optional().default([]) }),
+    await request(
+      "places:searchNearby",
+      fields
+        .split(",")
+        .map((f) => "places." + f)
+        .join(","),
+      {
+        includedTypes: ["cafe", "coffee_shop"],
+        maxResultCount: 12,
+        rankPreference: "DISTANCE",
+        locationRestriction: {
+          circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 2000 },
+        },
+      },
+    ),
+  ).places;
+  return places
+    .filter((p) => !p.businessStatus?.startsWith("CLOSED"))
+    .map((p) => candidate(p, "food"));
+}
+
 export async function googleCities(input: string): Promise<CitySuggestion[]> {
   const data = parse(
     z.object({

@@ -3,11 +3,12 @@ import type { Location, PlaceCandidate, TripInput } from "../domain/schema";
 import { isDemo } from "./config";
 import {
   googlePlaces,
+  googleCafes,
   googleResolve,
   googleUnavailable,
   reportGoogleFallback,
 } from "./google-places";
-import { retrievePlaces as geoPlaces, resolvePlace as geoResolve } from "./geoapify";
+import { geoCafes, retrievePlaces as geoPlaces, resolvePlace as geoResolve } from "./geoapify";
 
 export type PlaceCollection = {
   candidates: PlaceCandidate[];
@@ -40,6 +41,16 @@ export async function retrievePlaces(
     if (pending.get(key) === task) pending.delete(key);
   }
 }
+export async function nearbyCafes(center: Location) {
+  if (!process.env.GOOGLE_MAPS_SERVER_API_KEY) return geoCafes(center);
+  try {
+    return await googleCafes(center);
+  } catch (error) {
+    if (!googleUnavailable(error) || !process.env.GEOAPIFY_API_KEY) throw error;
+    return geoCafes(center);
+  }
+}
+
 export async function resolvePlace(name: string, address: string, destination: string) {
   if (isDemo()) return geoResolve(name, address, destination);
   try {

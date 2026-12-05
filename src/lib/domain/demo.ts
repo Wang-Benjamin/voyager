@@ -296,6 +296,7 @@ export function demoCandidates(
       id: `demo_${match}_${index}`,
       name: place[0],
       category: place[1],
+      ...(place[1] === "food" && place[6].includes("a coffee") && { isCafe: true }),
       ...(includePrices && {
         costRange: {
           min: toMinor(place[5], match === "tokyo" ? "JPY" : "EUR"),
