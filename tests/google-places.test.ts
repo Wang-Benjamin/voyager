@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
-import { retrievePlaces, resolvePlace } from "@/lib/server/places";
+import { nearbyCafes, retrievePlaces, resolvePlace } from "@/lib/server/places";
 import { defaultTripInput } from "@/lib/domain/demo";
 import { AppError } from "@/lib/server/errors";
 import { consumeQuota } from "@/lib/server/quotas";
@@ -52,6 +52,22 @@ function google() {
   });
 }
 describe("Google source identity", () => {
+  it("queries cafe types around the gap and preserves provider identity", async () => {
+    google();
+    const cafes = await nearbyCafes({ lat: 40.71, lng: -74 });
+    const [url, init] = request.mock.calls[0];
+    expect(String(url)).toContain("places:searchNearby");
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      includedTypes: ["cafe", "coffee_shop"],
+      locationRestriction: { circle: { center: { latitude: 40.71, longitude: -74 } } },
+    });
+    expect(cafes[0]).toMatchObject({
+      name: "Temple Court",
+      googlePlaceId: "temple",
+      location: { lat: 40.71, lng: -74 },
+      address: "5 Beekman St, New York, NY 10038",
+    });
+  });
   it("does not bypass the app spending quota through another service", async () => {
     vi.mocked(consumeQuota).mockRejectedValueOnce(
       new AppError(429, "QUOTA_REACHED", "Monthly limit reached."),
@@ -128,6 +144,17 @@ describe("Google source identity", () => {
       code: "DESTINATION_UNKNOWN",
     });
     expect(request).toHaveBeenCalledTimes(2);
+  });
+  it("targets lower-cost places without treating the search wording as price evidence", async () => {
+    google();
+    const result = await retrievePlaces(defaultTripInput(), true);
+    const searches = request.mock.calls.filter(([url]) =>
+      String(url).includes("places:searchText"),
+    );
+    expect(searches.length).toBeGreaterThan(0);
+    for (const [, init] of searches)
+      expect(JSON.parse(String(init?.body)).textQuery).toContain("free or low-cost");
+    expect(result.candidates[0].costRange).toMatchObject({ currency: "USD", min: 2000, max: 3000 });
   });
   it("falls back as a complete collection after a Google service outage", async () => {
     request.mockImplementation(async (url) => {

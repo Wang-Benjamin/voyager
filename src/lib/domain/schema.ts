@@ -212,6 +212,7 @@ export type PlanSummary = Pick<Itinerary, "id" | "title" | "input" | "updatedAt"
   activityCount: number;
 };
 export type PlaceCandidate = {
+  isCafe?: boolean;
   id: string;
   googlePlaceId?: string;
   name: string;
@@ -309,7 +310,7 @@ export type RevisionResult =
       summary: string;
       review?: Record<string, DayReview>;
     }
-  | { kind: "clarification"; message: string };
+  | { kind: "clarification" | "no_change"; message: string };
 
 export function dayCount(start: string, end: string) {
   return (

@@ -1,7 +1,8 @@
 import "server-only";
+import { googleRoute, haversine } from "./google";
 import { placePricing } from "./place-pricing";
 import { z } from "zod";
-import { makeDemoTrip, reviseDemo } from "../domain/demo";
+import { demoCandidates, makeDemoTrip } from "../domain/demo";
 import { checkAppointments, clock, minutes, minorDigits, toMinor } from "../domain/itinerary";
 import {
   itinerarySchema,
@@ -15,7 +16,8 @@ import {
   type Activity,
 } from "../domain/schema";
 import { isDemo, required } from "./config";
-import { retrievePlaces } from "./places";
+import { nearbyCafes, retrievePlaces } from "./places";
+import { retrievePlaces as geoCostPlaces } from "./geoapify";
 import {
   providerJson,
   ProviderResponseError,
@@ -27,6 +29,8 @@ import { AppError } from "./errors";
 import { type PlanningStage, type PlanningPreview } from "../domain/planning";
 import {
   prepareModelInput,
+  revisionConditions,
+  revisionProse,
   planningMessages,
   DayPreviewParser,
   type ModelOutput,
@@ -45,13 +49,23 @@ import { planningModels, coolDownModel } from "./planning-models";
 import { basicPlan } from "./basic-planner";
 import { fitPlaceSchedule } from "./place-schedule";
 import {
+  coffeeGoal,
+  replaceCoffeeGoal,
+  specificCoffeeVenue,
+  coffeeWindows,
+  coffeeEdit,
+  isCoffeePlace,
+  walkingTrials,
+  alreadyScheduled,
+  addedRepeat,
+  costEdit,
+  costGoal,
   applyRevisionEdits,
   checkRequestedGoals,
   revisionRequests,
   RevisionConflict,
   scheduleIssue,
-  setFirstTime,
-  shorterWalk,
+  verifyWalking,
 } from "./revision";
 
 type GenerationOptions = {
@@ -111,7 +125,7 @@ async function askModel(
   input: TripInput,
   candidates: PlaceCandidate[],
   dates: string[],
-  context?: { trip: Itinerary; feedback: string; locked?: Set<string>; history?: string[] },
+  context?: Parameters<typeof planningMessages>[4],
   options: GenerationOptions = {},
 ): Promise<ModelOutput> {
   const model = process.env.OPENROUTER_MODEL?.trim() || defaultPlanningModel;
@@ -210,6 +224,7 @@ async function askModel(
       })),
       context,
       options.privateValues,
+      context ? prepared.aliases : undefined,
     );
     for (let attempt = 0; attempt < 2; attempt++) {
       if (signal.aborted && signal.reason?.name === "TimeoutError") throw timeoutError();
@@ -288,20 +303,42 @@ async function askModel(
                 try {
                   const content = response.choices?.[0]?.message?.content;
                   if (!content) throw new Error("Empty response");
-                  const output = prepared.schema.parse(JSON.parse(content));
+                  const output: ModelOutput = prepared.schema.parse(JSON.parse(content));
+                  const explanation =
+                    output.kind === "clarification" || output.kind === "no_change";
                   if (
+                    context &&
+                    (explanation
+                      ? !output.message || output.days.length !== 0
+                      : output.message !== null)
+                  )
+                    throw new Error("Inconsistent revision outcome");
+                  if (
+                    !explanation &&
                     !output.clarification &&
                     (output.days.length !== dates.length ||
                       output.days.some((day, index) => day.date !== dates[index]))
                   )
                     throw new Error("Incorrect trip dates");
+                  const prose = (message: string, date?: string) => {
+                    if (!context) return message;
+                    const day = context.trip.days.find(
+                      (d) => d.date === (date ?? (dates.length === 1 ? dates[0] : "")),
+                    );
+                    return revisionProse(message, prepared.aliases, day);
+                  };
                   outcome = "success";
                   return {
                     ...output,
+                    message: output.message ? prose(output.message) : null,
+                    clarification: output.clarification ? prose(output.clarification) : null,
+                    limitations: output.limitations.map((note) => prose(note)),
                     days: output.days.map((day) => ({
                       ...day,
+                      title: prose(day.title, day.date),
                       activities: day.activities.map((activity) => ({
                         ...activity,
+                        description: prose(activity.description, day.date).slice(0, 1000),
                         candidateId:
                           prepared.aliases.get(activity.candidateId)?.id ?? activity.candidateId,
                       })),
@@ -427,7 +464,9 @@ async function askModel(
       dates.slice(index * batchSize, (index + 1) * batchSize),
       index,
     );
-    if (output.clarification) return { ...output, days: [] };
+    if (output.clarification || output.kind === "no_change" || output.kind === "clarification")
+      return { ...output, days: [] };
+    if (context) completed.kind = "proposal";
     completed.days.push(...output.days);
     completed.limitations = [...new Set([...completed.limitations, ...output.limitations])];
     completedPreviews.push(
@@ -656,6 +695,7 @@ export async function reviseTrip(
 ): Promise<RevisionResult> {
   const refinement = options.refinement;
   let trip = baseline;
+  let validatingProposal = false;
   if (
     !dayIds.length ||
     new Set(dayIds).size !== dayIds.length ||
@@ -704,6 +744,8 @@ export async function reviseTrip(
       if (conflict) throw new RevisionConflict(conflict);
     }
     const requests = revisionRequests(trip, dayIds, feedback);
+    const explicitWalking = new Set([...requests].filter(([, r]) => r.walking).map(([id]) => id));
+    const furtherWalking = new Set<string>();
     for (const [id, request] of requests) {
       const prior = refinement?.conditions[id];
       if (!prior) continue;
@@ -729,87 +771,396 @@ export async function reviseTrip(
       [...requests.values()].flatMap((request) => [...request.locked, ...request.keptPlaces]),
     );
     const changes = new Map<string, Itinerary["days"][number]>();
-    let collection: Awaited<ReturnType<typeof retrievePlaces>> | undefined;
-    const places = async () => (collection ??= await retrievePlaces(trip.input)).candidates;
+    const costOnly =
+      !refinement &&
+      [...requests.values()].every(
+        (r) =>
+          !r.walking &&
+          !r.first &&
+          r.remaining.length &&
+          r.remaining.every((c) => costGoal.test(c)),
+      );
+    const coffeeOnly =
+      !refinement &&
+      [...requests.values()].every(
+        (r) =>
+          !r.first &&
+          !r.walking &&
+          r.remaining.length === 1 &&
+          (coffeeGoal.test(r.remaining[0]) || replaceCoffeeGoal.test(r.remaining[0])),
+      );
+    const searchCafes = coffeeOnly && !isDemo();
+    const retrieved = searchCafes
+      ? []
+      : isDemo()
+        ? (demoCandidates(trip.input.destination, true)?.candidates ?? [])
+        : (
+            await retrievePlaces(
+              trip.input,
+              [...requests.values()].some((r) => r.remaining.some((c) => costGoal.test(c))),
+            ).catch((error: unknown) => {
+              if (
+                (coffeeOnly || costOnly) &&
+                error instanceof AppError &&
+                error.code === "INSUFFICIENT_PLACES"
+              )
+                return { candidates: [] };
+              throw error;
+            })
+          ).candidates;
+    const candidates = [...retrieved];
     const summaries: string[] = [];
     const review: Record<string, DayReview> = Object.fromEntries(
       scope.map((id) => [id, { replacements: [] }]),
     );
-    if ([...requests.values()].some((request) => request.remaining.length)) {
-      if (isDemo()) {
-        for (const day of selected) {
-          const remaining = requests.get(day.id)!.remaining.join(" ");
-          if (!remaining) continue;
-          if (
-            !/^(?:(?:make (?:this|the) day |add |more |a |with )*)(?:relaxed|slower|affordable|cheap|culture|museums?|parks?)(?: please)?$/i.test(
-              remaining,
-            )
-          )
-            throw new RevisionConflict(
-              "The local demo could not interpret “" +
-                remaining +
-                "”. Try a specific first-stop time or connect AI planning.",
-            );
-          const revised = reviseDemo(trip, [day.id], remaining, review[day.id].replacements);
-          changes.set(
-            day.id,
-            revised.days.find((d) => d.id === day.id)!,
-          );
-        }
-      } else {
-        const candidates = await places();
-        const output = await askModel(
-          trip.input,
-          candidates,
-          selected.filter((day) => requests.get(day.id)!.remaining.length).map((d) => d.date),
-          { trip, feedback, locked, history: refinement?.history },
-          options,
+    const coffeeTargets = new Map<string, Activity>();
+    if (coffeeOnly)
+      for (const day of selected) {
+        const request = requests.get(day.id)!;
+        if (!replaceCoffeeGoal.test(request.remaining[0])) continue;
+        const stops = day.activities.filter(
+          (stop) =>
+            stop.category === "food" &&
+            (stop.description === "Coffee break." ||
+              /(?:coffee break|\bcoffee\b|\bcaf[eé](?!\p{L})|\bespresso\b)/iu.test(stop.name)),
         );
-        if (output.clarification) return { kind: "clarification", message: output.clarification };
-        for (const patch of output.days) {
-          const original = selected.find((d) => d.date === patch.date)!;
-          changes.set(
-            original.id,
-            applyRevisionEdits(
-              original,
-              patch,
-              candidates,
-              requests.get(original.id)!,
-              activityFromPlace,
-              review[original.id].replacements,
-            ),
+        if (stops.length !== 1)
+          return {
+            kind: "clarification",
+            message: stops.length
+              ? "Which coffee stop should be replaced on " + day.date + "?"
+              : "There is no coffee break to replace on " + day.date + ".",
+          };
+        const target = stops[0];
+        if (
+          request.locked.has(target.id) ||
+          request.keptPlaces.has(target.id) ||
+          request.keepPlaces
+        )
+          return {
+            kind: "no_change",
+            message:
+              target.name +
+              " is protected on " +
+              day.date +
+              ". Unlock it or remove the keep request before replacing it.",
+          };
+        coffeeTargets.set(day.id, target);
+      }
+    const coffeeDays = selected.map((day) => ({
+      ...day,
+      activities: day.activities.filter((a) => a.id !== coffeeTargets.get(day.id)?.id),
+    }));
+    const coffeeSlots = Object.fromEntries(
+      await Promise.all(
+        coffeeDays
+          .filter((day) =>
+            requests
+              .get(day.id)!
+              .remaining.some((c) => coffeeGoal.test(c) || replaceCoffeeGoal.test(c)),
+          )
+          .map(async (day) => {
+            const legs =
+              isDemo() || process.env.GOOGLE_MAPS_SERVER_API_KEY
+                ? await googleRoute(day.activities, trip.input.transport, false, options.signal)
+                    .then((r) => r.legs)
+                    .catch(() => {
+                      options.signal?.throwIfAborted();
+                      return [];
+                    })
+                : [];
+            return [day.date, coffeeWindows(day, trip.input.transport, legs)] as const;
+          }),
+      ),
+    );
+
+    const lookupFailed = new Set<string>();
+    if (searchCafes) {
+      for (const day of coffeeDays) {
+        for (const slot of coffeeSlots[day.date]) {
+          const index = day.activities.findIndex(
+            (a) => clock(minutes(a.startTime) + a.duration) === slot.start,
           );
+          const from = day.activities[index]?.location,
+            to = day.activities[index + 1]?.location;
+          if (!from || !to) continue;
+          const middle = { lat: (from.lat + to.lat) / 2, lng: (from.lng + to.lng) / 2 };
+          const centers = haversine(from, to) > 3500 ? [from, middle, to] : [middle];
+          for (const center of centers) {
+            options.signal?.throwIfAborted();
+            try {
+              for (const place of await nearbyCafes(center)) {
+                if (!candidates.some((p) => p.id === place.id))
+                  candidates.push({ ...place, isCafe: true });
+              }
+            } catch {
+              options.signal?.throwIfAborted();
+              lookupFailed.add(day.id);
+            }
+          }
         }
       }
     }
+    const repeatRequest = [...(refinement?.history ?? []), feedback].join("; ");
+    const walkingDays = selected.filter((day) => requests.get(day.id)?.walking);
+    const modelCandidates =
+      walkingDays.length === selected.length
+        ? candidates.filter((place) =>
+            walkingDays.some(
+              (day) =>
+                !alreadyScheduled(
+                  { ...place, placeId: place.id, googlePlaceId: place.googlePlaceId ?? null },
+                  trip.days.filter((other) => other.id !== day.id),
+                  repeatRequest,
+                ),
+            ),
+          )
+        : candidates;
+    const output = await askModel(
+      trip.input,
+      modelCandidates,
+      selected.map((d) => d.date),
+      {
+        trip,
+        feedback,
+        locked,
+        history: refinement?.history,
+        confirmedGoal: costOnly
+          ? "Lower the cost of the selected dates. Choose the alternative for the traveler."
+          : undefined,
+        coffeeSlots: Object.keys(coffeeSlots).length ? coffeeSlots : undefined,
+      },
+      options,
+    );
+    const skipped = new Map<string, string>();
+    if (costOnly || coffeeOnly) {
+      validatingProposal = true;
+      let checkedSecondary = false;
+      const patches = [];
+      for (const day of selected) {
+        const request = requests.get(day.id)!;
+        const suggestions = output.days.find((p) => p.date === day.date)?.activities ?? [];
+        let activities: ModelOutput["days"][number]["activities"] = [];
+        try {
+          if (coffeeOnly) {
+            const target = coffeeTargets.get(day.id);
+            const clause = request.remaining[0];
+            const edit = coffeeEdit(
+              trip,
+              coffeeDays.find((d) => d.id === day.id)!,
+              coffeeSlots[day.date],
+              candidates.filter(
+                (place) =>
+                  !target ||
+                  (place.id !== target.placeId &&
+                    (!place.googlePlaceId || place.googlePlaceId !== target.googlePlaceId)),
+              ),
+              suggestions,
+              /fancy|upscale|specialty/i.test(clause),
+            );
+            if (edit.candidateId === "coffeeBreak" && (target || specificCoffeeVenue.test(clause)))
+              throw new RevisionConflict(
+                lookupFailed.has(day.id)
+                  ? "The cafe search was unavailable on " +
+                      day.date +
+                      ". Try again to find a different coffee stop."
+                  : "No different cafe fits the available times on " + day.date + ".",
+              );
+            activities = [
+              { ...edit, target: target ? "s" + (day.activities.indexOf(target) + 1) : null },
+            ];
+          } else {
+            let choice = costEdit(trip, day, request, candidates, suggestions);
+            if (
+              !choice.edit &&
+              choice.eligible &&
+              !checkedSecondary &&
+              !isDemo() &&
+              process.env.GEOAPIFY_API_KEY &&
+              !candidates.some((p) => p.source.provider === "geoapify")
+            ) {
+              checkedSecondary = true;
+              // A successful Google search can still lack prices. Geoapify can supply explicit OSM fee evidence.
+              const extra = await geoCostPlaces(trip.input, true).catch(() => undefined);
+              options.signal?.throwIfAborted();
+              if (extra) {
+                candidates.push(
+                  ...extra.candidates.filter(
+                    (p) => !candidates.some((existing) => existing.id === p.id),
+                  ),
+                );
+                choice = costEdit(trip, day, request, candidates, suggestions);
+              }
+            }
+            if (!choice.edit) throw new RevisionConflict(choice.reason);
+            activities = [choice.edit];
+          }
+        } catch (error) {
+          if (!(error instanceof RevisionConflict)) throw error;
+          skipped.set(day.id, error.message);
+        }
+        patches.push({
+          date: day.date,
+          title: day.title,
+          conditions: {
+            fixedStops: [],
+            firstStart: null,
+            lessWalking: false,
+            walkingSubject: null,
+          },
+          activities,
+        });
+      }
+      if (skipped.size === selected.length)
+        return { kind: "no_change", message: [...skipped.values()].join(" ") };
+      output.days = patches;
+      output.kind = "proposal";
+    }
+    if (
+      output.kind === "no_change" &&
+      !refinement &&
+      walkingDays.length === selected.length &&
+      walkingDays.every((day) => {
+        const request = requests.get(day.id)!;
+        return !request.first && !request.remaining.length;
+      })
+    ) {
+      output.kind = "proposal";
+      output.days = walkingDays.map((day) => ({
+        date: day.date,
+        title: day.title,
+        conditions: { fixedStops: [], firstStart: null, lessWalking: false, walkingSubject: null },
+        activities: [],
+      }));
+    }
+    if ((output.kind === "clarification" || output.kind === "no_change") && output.message)
+      return { kind: output.kind, message: output.message };
+    validatingProposal = true;
+    for (const patch of output.days) {
+      const original = selected.find((d) => d.date === patch.date)!;
+      const request = requests.get(original.id)!;
+      const conditions = revisionConditions.parse(patch.conditions);
+      const earlier = refinement?.conditions[original.id];
+      const soleWalkingGoal =
+        earlier?.walking && !earlier.firstStart && !earlier.goalClauses.length;
+
+      if (
+        conditions.lessWalking &&
+        !explicitWalking.has(original.id) &&
+        !soleWalkingGoal &&
+        !(
+          conditions.walkingSubject?.trim() &&
+          conditions.walkingSubject.trim().toLowerCase() !== feedback.trim().toLowerCase() &&
+          feedback.toLowerCase().includes(conditions.walkingSubject.toLowerCase())
+        )
+      ) {
+        return {
+          kind: "clarification",
+          message: "What would you like less of: walking, spending, or scheduled activities?",
+        };
+      }
+      if (earlier?.walking && conditions.lessWalking) furtherWalking.add(original.id);
+      changes.set(
+        original.id,
+        applyRevisionEdits(
+          original,
+          patch,
+          candidates,
+          request,
+          (place, edit) => ({ ...activityFromPlace(place, edit), ...placePricing(place) }),
+          review[original.id].replacements,
+        ),
+      );
+    }
+    const confirmedDays = new Map<string, Itinerary["days"][number]>();
     for (const original of selected) {
       const baseDay = baseline.days.find((d) => d.id === original.id)!;
       const prior = refinement?.conditions[original.id];
       const request = requests.get(original.id)!;
-      let day = setFirstTime(changes.get(original.id) ?? original, request);
+      let day = changes.get(original.id)!;
+      if (skipped.has(day.id)) {
+        summaries.push(skipped.get(day.id)!);
+        continue;
+      }
+      const addedCoffee = day.activities.find(
+        (a) =>
+          !original.activities.some((old) => old.id === a.id) &&
+          (a.name === "Coffee break" ||
+            candidates.some((p) => p.id === a.placeId && isCoffeePlace(p))),
+      );
+      if (request.remaining.some((c) => coffeeGoal.test(c) || replaceCoffeeGoal.test(c))) {
+        if (!addedCoffee)
+          throw new RevisionConflict(
+            "The proposal did not add a coffee break on " + day.date + ".",
+          );
+        summaries.push(
+          addedCoffee.placeId
+            ? "Coffee break at " +
+                addedCoffee.name +
+                " at " +
+                addedCoffee.startTime +
+                "." +
+                (!addedCoffee.hours ? " Opening hours are unknown." : "") +
+                (addedCoffee.costStatus === "unknown" ? " Price unavailable." : "")
+            : "Coffee break at " +
+                addedCoffee.startTime +
+                " · location TBD. " +
+                (lookupFailed.has(day.id)
+                  ? "The nearby café search was unavailable."
+                  : "No nearby café could be scheduled within this gap."),
+        );
+      }
       if (request.walking) {
-        const result = await shorterWalk(
+        const otherDays = trip.days
+          .filter((d) => d.id !== day.id)
+          .map(
+            (d) =>
+              confirmedDays.get(d.id) ??
+              (requests.has(d.id) && !requests.get(d.id)?.walking ? (changes.get(d.id) ?? d) : d),
+          );
+        const eligible = candidates.filter(
+          (place) =>
+            !alreadyScheduled(
+              { ...place, placeId: place.id, googlePlaceId: place.googlePlaceId ?? null },
+              otherDays,
+              repeatRequest,
+            ),
+        );
+        const canTryAlternatives = !refinement && !request.first && !request.remaining.length;
+        const alternatives = (
+          canTryAlternatives
+            ? walkingTrials(trip, original, day, request, eligible, (p, a) => ({
+                ...activityFromPlace(p, { ...a, description: "", cost: null }),
+                ...placePricing(p),
+              }))
+            : [day]
+        ).filter(
+          (trial) =>
+            !addedRepeat(original, trial, otherDays, repeatRequest) &&
+            (!request.differentOrder ||
+              trial.activities.some((a, i) => a.id !== original.activities[i]?.id)),
+        );
+        if (!alternatives.length)
+          throw new RevisionConflict(
+            "No eligible shorter walking route was found on " + day.date + ".",
+          );
+        const result = await verifyWalking(
           trip,
           baseDay,
           day,
-          request,
-          places,
-          (old, place) =>
-            activityFromPlace(place, {
-              ...old,
-              description: "",
-              cost: null,
-            }),
           options.signal,
+          furtherWalking.has(original.id) ? original : undefined,
+          alternatives,
         );
-        day = result.day;
-        review[day.id].walking = result.walking;
-        if (result.replacement) {
-          const pairs = review[day.id].replacements!;
-          const earlier = pairs.find((p) => p.to === result.replacement.from);
-          if (earlier) earlier.to = result.replacement.to;
-          else pairs.push(result.replacement);
+        if (day !== result.day) {
+          day = result.day;
+          review[day.id].replacements = day.activities.flatMap((a, i) =>
+            original.activities.some((x) => x.id === a.id)
+              ? []
+              : [{ from: original.activities[i].id, to: a.id }],
+          );
         }
+        review[day.id].walking = result.walking;
         summaries.push(result.summary);
       }
       for (const activity of original.activities.filter((a) => request.locked.has(a.id))) {
@@ -831,10 +1182,24 @@ export async function reviseTrip(
         throw new RevisionConflict(
           "The proposal does not meet the requested first-stop time on " + day.date + ".",
         );
+      for (const pair of prior?.replacements ?? []) {
+        if (day.activities.some((a) => a.id === pair.from)) continue;
+        const pairs = review[day.id].replacements!;
+        const next = pairs.find((p) => p.from === pair.to);
+        if (next) next.from = pair.from;
+        else if (day.activities.some((a) => a.id === pair.to)) pairs.push(pair);
+      }
       const verifiedGoals: string[] = [];
       const goalClauses = [...new Set([...(prior?.goalClauses ?? []), ...request.remaining])];
       review[day.id].goalClauses = goalClauses;
-      review[day.id].budget = checkRequestedGoals(trip, baseDay, day, goalClauses, verifiedGoals);
+      review[day.id].budget = checkRequestedGoals(
+        trip,
+        baseDay,
+        day,
+        goalClauses,
+        verifiedGoals,
+        review[day.id].replacements,
+      );
       review[day.id].verifiedGoals = verifiedGoals;
       review[day.id].firstStart = Boolean(request.first || prior?.firstStart);
       if (
@@ -843,13 +1208,6 @@ export async function reviseTrip(
         day.activities[0]?.startTime !== original.activities[0]?.startTime
       )
         throw new RevisionConflict("The refinement conflicts with the earlier first-stop time.");
-      for (const pair of prior?.replacements ?? []) {
-        if (day.activities.some((a) => a.id === pair.from)) continue;
-        const pairs = review[day.id].replacements!;
-        const next = pairs.find((p) => p.from === pair.to);
-        if (next) next.from = pair.from;
-        else if (day.activities.some((a) => a.id === pair.to)) pairs.push(pair);
-      }
       review[day.id].fixed = [...request.locked];
       review[day.id].keptPlaces = [...request.keptPlaces];
       review[day.id].keepPlaces = request.keepPlaces;
@@ -864,6 +1222,7 @@ export async function reviseTrip(
       const issue = scheduleIssue(trip, day);
       if (issue) throw new RevisionConflict(issue);
       changes.set(day.id, day);
+      confirmedDays.set(day.id, day);
     }
     if (
       selected.every(
@@ -873,7 +1232,7 @@ export async function reviseTrip(
       )
     )
       throw new RevisionConflict(
-        "No change was found for the selected days. The current schedule may already meet the request.",
+        "The suggested activities and times are identical to the current schedule for the selected days.",
       );
     const proposal = itinerarySchema.parse({
       ...trip,
@@ -881,6 +1240,16 @@ export async function reviseTrip(
         (d) => changes.get(d.id) ?? refinement?.days.find((prior) => prior.id === d.id) ?? d,
       ),
     });
+    for (const day of proposal.days.filter((d) => requests.get(d.id)?.walking)) {
+      const original = baseline.days.find((d) => d.id === day.id)!;
+      const repeat = addedRepeat(
+        original,
+        day,
+        proposal.days.filter((d) => d.id !== day.id),
+        repeatRequest,
+      );
+      if (repeat) throw new RevisionConflict(repeat.name + " is already scheduled on another day.");
+    }
     const conflict = checkAppointments(baseline, proposal);
     if (conflict) throw new RevisionConflict(conflict);
     return {
@@ -892,7 +1261,13 @@ export async function reviseTrip(
       summary: summaries.join(" ") || "Review the edits to your selected days.",
     };
   } catch (error) {
-    if (error instanceof RevisionConflict) return { kind: "clarification", message: error.message };
+    if (error instanceof RevisionConflict) {
+      const day = dayIds.length === 1 ? trip.days.find((d) => d.id === dayIds[0]) : undefined;
+      return {
+        kind: validatingProposal ? "no_change" : "clarification",
+        message: revisionProse(error.message, new Map(), day),
+      };
+    }
     throw error;
   }
 }

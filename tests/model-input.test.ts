@@ -1,9 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { defaultTripInput, demoCandidates } from "@/lib/domain/demo";
+import { defaultTripInput, demoCandidates, makeDemoTrip } from "@/lib/domain/demo";
 import { activityCategories, tripDates } from "@/lib/domain/schema";
-import { DayPreviewParser, prepareModelInput, planningMessages } from "@/lib/server/model-input";
+import {
+  DayPreviewParser,
+  prepareModelInput,
+  planningMessages,
+  revisionProse,
+} from "@/lib/server/model-input";
 
 describe("compact generation input", () => {
+  it("resolves revision references in clarifications and descriptions before display", () => {
+    const day = makeDemoTrip(defaultTripInput())!.days[0];
+    const candidate = demoCandidates("Paris")!.candidates[0];
+    const aliases = new Map([["p1", candidate]]);
+    expect(revisionProse("Replace s1 with P1?", aliases, day)).toBe(
+      "Replace " + day.activities[0].name + " with " + candidate.name + "?",
+    );
+    expect(revisionProse("s1–s4 or p1–p12?", aliases)).not.toMatch(/\b[ps]\d+\b/i);
+  });
   it("balances a bounded shortlist across interests and scales the output budget to trip length", () => {
     const input = defaultTripInput();
     const places = activityCategories.flatMap((category) =>

@@ -5,7 +5,7 @@ import {
   type Itinerary,
   tripDates,
 } from "./schema";
-import { toMinor, clock, minutes } from "./itinerary";
+import { toMinor, clock } from "./itinerary";
 
 type Seed = [string, Activity["category"], number, number, number, number, string];
 const destinations: Record<string, { timezone: string; names: string[]; places: Seed[] }> = {
@@ -282,6 +282,7 @@ const destinations: Record<string, { timezone: string; names: string[]; places: 
 };
 export function demoCandidates(
   destination: string,
+  includePrices = false,
 ): { candidates: PlaceCandidate[]; timezone: string; names: string[] } | null {
   const match = Object.keys(destinations).find(
     (key) =>
@@ -295,6 +296,14 @@ export function demoCandidates(
       id: `demo_${match}_${index}`,
       name: place[0],
       category: place[1],
+      ...(place[1] === "food" && place[6].includes("a coffee") && { isCafe: true }),
+      ...(includePrices && {
+        costRange: {
+          min: toMinor(place[5], match === "tokyo" ? "JPY" : "EUR"),
+          max: toMinor(place[5], match === "tokyo" ? "JPY" : "EUR"),
+          currency: match === "tokyo" ? "JPY" : "EUR",
+        },
+      }),
       address: `${city === destinations.tokyo ? "Tokyo, Japan" : city === destinations.paris ? "Paris, France" : "Lisbon, Portugal"}`,
       location: { lat: place[2], lng: place[3] },
       openingHours: null,
@@ -373,74 +382,6 @@ export function makeDemoTrip(input: TripInput): Itinerary | null {
     createdAt: now,
     updatedAt: now,
   };
-}
-export function reviseDemo(
-  trip: Itinerary,
-  dayIds: string[],
-  feedback: string,
-  replacements?: { from: string; to: string }[],
-): Itinerary {
-  const draft = structuredClone(trip);
-  for (const day of draft.days) {
-    if (!dayIds.includes(day.id)) continue;
-    if (/relax|less|slower|walking|pace|intens/i.test(feedback)) {
-      const removable = day.activities.findIndex((a, i) => i > 0 && !a.keepPlaceAndTime);
-      if (day.activities.length > 2 && removable >= 0) day.activities.splice(removable, 1);
-      let cursor = minutes(day.activities[0]?.startTime ?? "09:00");
-      day.activities = day.activities.map((activity) => {
-        if (activity.keepPlaceAndTime) {
-          cursor = minutes(activity.startTime) + activity.duration + 60;
-          return activity;
-        }
-        const copy = { ...activity, startTime: clock(cursor) };
-        cursor += activity.duration + 60;
-        return copy;
-      });
-    } else if (/afford|cheap|budget|cost/i.test(feedback)) {
-      const index = day.activities.findIndex(
-        (activity) =>
-          !activity.keepPlaceAndTime && (activity.cost ?? 0) > 0 && activity.category !== "food",
-      );
-      if (index >= 0) day.activities.splice(index, 1);
-    } else {
-      const candidates = demoCandidates(trip.input.destination)?.candidates ?? [];
-      const category = /histor|cultur/i.test(feedback)
-        ? "culture"
-        : /museum|art/i.test(feedback)
-          ? "museum"
-          : /nature|garden|park/i.test(feedback)
-            ? "nature"
-            : null;
-      const alternative = candidates.find(
-        (candidate) =>
-          (!category || candidate.category === category) &&
-          !day.activities.some((activity) => activity.placeId === candidate.id),
-      );
-      const index = day.activities.map((a) => !a.keepPlaceAndTime).lastIndexOf(true);
-      if (alternative && index >= 0) {
-        const last = day.activities[index];
-        const id = crypto.randomUUID();
-        replacements?.push({ from: last.id, to: id });
-        day.activities[index] = {
-          ...last,
-          id,
-          name: alternative.name,
-          description: "An alternative from the sample place collection.",
-          category: alternative.category,
-          address: alternative.address,
-          location: alternative.location,
-          placeId: alternative.id,
-          googlePlaceId: null,
-          cost: null,
-          costStatus: "unknown",
-          openingHours: null,
-          hours: null,
-          sources: [alternative.source],
-        };
-      }
-    }
-  }
-  return draft;
 }
 export function defaultTripInput(): TripInput {
   return {
