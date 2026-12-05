@@ -23,6 +23,11 @@ export default defineConfig({
     reuseExistingServer: false,
     timeout: 60000,
     env: {
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, "--require=./tests/fixtures/revision-provider.cjs"]
+        .filter(Boolean)
+        .join(" "),
+      OPENROUTER_API_KEY: "playwright-fixture",
+      OPENROUTER_MODEL: "openrouter/free",
       APP_MODE: "demo",
       NEXT_PUBLIC_APP_MODE: "demo",
       NEXT_PUBLIC_APP_URL: "http://127.0.0.1:3100",

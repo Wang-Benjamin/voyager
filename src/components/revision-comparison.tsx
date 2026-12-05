@@ -97,8 +97,12 @@ export function RevisionComparison({
       {budget && (
         <p className="revision-fact">
           <strong>Day estimate ({currency})</strong> {price(budget.before)} → {price(budget.after)}
-          {Boolean(budget.before.unknown || budget.after.unknown) &&
-            " · Total cost change unavailable"}
+          {Boolean(
+            budget.before.unknown ||
+            budget.after.unknown ||
+            budget.before.max === null ||
+            budget.after.max === null,
+          ) && " · Some prices are unavailable, so we can’t confirm the total savings."}
         </p>
       )}
       {after.activities

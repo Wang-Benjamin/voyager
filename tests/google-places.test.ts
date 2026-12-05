@@ -129,6 +129,17 @@ describe("Google source identity", () => {
     });
     expect(request).toHaveBeenCalledTimes(2);
   });
+  it("targets lower-cost places without treating the search wording as price evidence", async () => {
+    google();
+    const result = await retrievePlaces(defaultTripInput(), true);
+    const searches = request.mock.calls.filter(([url]) =>
+      String(url).includes("places:searchText"),
+    );
+    expect(searches.length).toBeGreaterThan(0);
+    for (const [, init] of searches)
+      expect(JSON.parse(String(init?.body)).textQuery).toContain("free or low-cost");
+    expect(result.candidates[0].costRange).toMatchObject({ currency: "USD", min: 2000, max: 3000 });
+  });
   it("falls back as a complete collection after a Google service outage", async () => {
     request.mockImplementation(async (url) => {
       const host = new URL(String(url)).hostname;

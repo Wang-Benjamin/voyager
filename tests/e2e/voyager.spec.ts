@@ -2,9 +2,9 @@ import { test, expect, type Page, type BrowserContext } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { randomUUID } from "node:crypto";
 import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
-import { toItinerary } from "../../src/lib/domain/itinerary";
+import { clock, minutes, toItinerary } from "../../src/lib/domain/itinerary";
 import { dateAfter, localToday } from "../../src/lib/domain/planning";
-import { type Plan } from "../../src/lib/domain/schema";
+import { type Itinerary, type Plan } from "../../src/lib/domain/schema";
 
 const unique = () => `Traveler_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
 async function register(context: BrowserContext, username = unique()) {
@@ -466,6 +466,142 @@ test("manual activities can be added, moved between days, and removed", async ({
     0,
   );
 });
+for (const width of [1440, 360]) {
+  test(
+    "review feedback stays beneath the adjustment input at " + width + "px",
+    async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await sample(page);
+      const field = page.getByLabel("What would you like to change?", { exact: true });
+      const heading = page.getByRole("heading", { name: "Adjust your itinerary" });
+      const titleBox = (await heading.boundingBox())!;
+      const fieldBox = (await field.boundingBox())!;
+      expect(titleBox.x + titleBox.width).toBeLessThan(fieldBox.x);
+      expect(titleBox.y).toBeCloseTo(fieldBox.y, 0);
+      const alert = page.locator(".revision-field").getByRole("alert");
+      const submit = page.getByRole("button", { name: "Review changes", exact: true });
+      await submit.click();
+      await expect(alert).toContainText("Describe what");
+      await field.fill("Change the afternoon stop");
+      await expect(alert).toHaveCount(0);
+      const reason = "Which day should include this stop? " + "Riverside".repeat(22);
+      await page.route("**/api/planner/revise", (route) =>
+        route.fulfill({ json: { kind: "clarification", message: reason } }),
+      );
+      await submit.click();
+      await expect(alert).toHaveText(reason);
+      await expect(page.getByText(reason, { exact: true })).toHaveCount(1);
+      await expect(alert).toBeInViewport();
+      const box = await alert.boundingBox(),
+        input = await field.boundingBox();
+      expect(box!.x).toBeCloseTo(input!.x, 0);
+      expect(box!.y - input!.y - input!.height).toBeCloseTo(6, 0);
+      expect(
+        await alert.evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth,
+        ),
+      ).toBe(true);
+      if (width === 360)
+        expect(
+          await alert
+            .locator("p")
+            .evaluate((el) => el.clientHeight > parseFloat(getComputedStyle(el).lineHeight) * 2),
+        ).toBe(true);
+      await page.getByRole("button", { name: /^Day 2\b/ }).click();
+      await expect(alert).toHaveCount(0);
+      await page.unroute("**/api/planner/revise");
+      await page.route("**/api/planner/revise", (route) => route.abort());
+      await submit.click();
+      await expect(alert).toContainText("Couldn't reach Voyager");
+      await page.unroute("**/api/planner/revise");
+      await field.fill("Delay the first stop by 15 minutes");
+      await submit.click();
+      await expect(page.getByRole("dialog")).toContainText("Requested start met");
+      await expect(alert).toHaveCount(0);
+    },
+  );
+}
+test("quick suggestions fill the editable request and review uses the current dates", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await sample(page);
+  const field = page.getByLabel("What would you like to change?", { exact: true });
+  const suggestions = page.getByRole("group", { name: "Quick suggestions" });
+  const submit = page.getByRole("button", { name: "Review changes", exact: true });
+  const requests: { feedback: string; dayIds: string[] }[] = [];
+  await page.route("**/api/planner/revise", async (route) => {
+    const { feedback, dayIds } = route.request().postDataJSON();
+    requests.push({ feedback, dayIds });
+    await route.continue();
+  });
+  await submit.click();
+  const alert = page.locator(".revision-field").getByRole("alert");
+  await expect(alert).toBeVisible();
+  expect((await suggestions.boundingBox())!.y).toBeGreaterThan(
+    (await alert.boundingBox())!.y + (await alert.boundingBox())!.height,
+  );
+  for (const label of ["Reduce walking", "Find cheaper options", "Add coffee break"]) {
+    await suggestions.getByRole("button", { name: label }).click();
+    await expect(field).toHaveValue(label);
+    await expect(field).toBeFocused();
+    await expect(alert).toHaveCount(0);
+  }
+  expect(requests).toHaveLength(0);
+  const buttons = suggestions.getByRole("button");
+  expect((await buttons.last().boundingBox())!.y).toBeGreaterThan(
+    (await buttons.first().boundingBox())!.y,
+  );
+  await page.getByRole("combobox", { name: "Revision scope" }).click();
+  await page.getByRole("option", { name: "Selected days" }).click();
+  await page.getByRole("checkbox", { name: "Day 2", exact: true }).check();
+  const dayId = await page.evaluate(
+    () => JSON.parse(sessionStorage.getItem("voyager:draft:v1")!).days[1].id,
+  );
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) {
+      await field.fill("");
+      await field.fill("Add coffee break");
+    }
+    await submit.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("Coffee break");
+    expect(requests[attempt]).toEqual({ feedback: "Add coffee break", dayIds: [dayId] });
+    await dialog.getByRole("button", { name: "Discard changes" }).click();
+  }
+  expect(requests).toHaveLength(2);
+});
+test("reviews cheaper options from the shortcut or manual input, then applies and undoes the swap", async ({
+  page,
+}) => {
+  await sample(page);
+  const stops = page.locator(".timeline-item");
+  const original = await stops.allTextContents();
+  const dialog = page.getByRole("dialog");
+  const field = page.getByLabel("What would you like to change?", { exact: true });
+  const submit = page.getByRole("button", { name: "Review changes", exact: true });
+  const alert = page.locator(".revision-field").getByRole("alert");
+  await page.getByRole("button", { name: "Reduce walking", exact: true }).click();
+  await submit.click();
+  await expect(alert).toContainText("could not be verified");
+  await page.getByRole("button", { name: "Find cheaper options", exact: true }).click();
+  await submit.click();
+  await expect(dialog).toContainText("Group estimate");
+  const comparison = await dialog.getByRole("table").innerText();
+  await dialog.getByRole("button", { name: "Discard changes" }).click();
+  await field.fill("Reduce walking");
+  await submit.click();
+  await expect(alert).toContainText("could not be verified");
+  await field.fill("Find cheaper options");
+  await submit.click();
+  await expect(dialog.getByRole("table")).toHaveText(comparison, { useInnerText: true });
+  await dialog.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.getByRole("button", { name: "Undo LLM changes" })).toBeVisible();
+  expect(await stops.allTextContents()).not.toEqual(original);
+  await page.getByRole("button", { name: "Undo LLM changes" }).click();
+  await expect(stops).toHaveText(original);
+});
 test("AI review is scoped, discardable, and preserves unaffected days", async ({ page }) => {
   await sample(page);
   await page
@@ -486,12 +622,42 @@ test("AI review is scoped, discardable, and preserves unaffected days", async ({
   await page.getByRole("button", { name: /^Day 1\b/ }).click();
   await expect(page.locator(".timeline-item").first()).toContainText("09:15");
 });
-async function applyDelay(page: Page) {
+async function previewFixtureDelay(page: Page) {
+  // Stub only the initial review so subsequent actions use their own request handlers.
+  await page.route(
+    "**/api/planner/revise",
+    async (route) => {
+      const { itinerary, dayIds }: { itinerary: Itinerary; dayIds: string[] } = route
+        .request()
+        .postDataJSON();
+      const [dayId] = dayIds;
+      const first = itinerary.days.find((day) => day.id === dayId)!.activities[0];
+      first.startTime = clock(minutes(first.startTime) + 15);
+      await route.fulfill({
+        json: {
+          kind: "proposal",
+          proposal: itinerary,
+          dayIds,
+          baseRevision: itinerary.revision,
+          summary: "Review the new start time.",
+          review: { [dayId]: { firstStart: true } },
+        },
+      });
+    },
+    { times: 1 },
+  );
   await page
     .getByLabel("What would you like to change?", { exact: true })
     .fill("Delay the first stop by 15 minutes");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
-  await page.getByRole("button", { name: "Apply changes", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("Requested start met");
+}
+async function applyDelay(page: Page) {
+  await previewFixtureDelay(page);
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Apply changes", exact: true })
+    .click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 }
 async function previewDelay(page: Page) {
@@ -502,6 +668,37 @@ async function previewDelay(page: Page) {
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("09:00 → 09:15");
 }
+test("ambiguous requests stay beneath their input and retain the current preview", async ({
+  page,
+}) => {
+  await sample(page);
+  const question = "What would you like less of: walking, spending, or scheduled activities?";
+  const field = page.getByLabel("What would you like to change?", { exact: true });
+  const submit = page.getByRole("button", { name: "Review changes", exact: true });
+  await field.fill("less");
+  await submit.click();
+  await expect(page.locator("#revision-message")).toHaveText(question);
+  await expect(field).toHaveValue("less");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await field.fill("Delay the first stop by 15 minutes");
+  await submit.click();
+  const dialog = page.getByRole("dialog"),
+    note = dialog.getByLabel("Refinement request");
+  const comparison = await dialog.getByRole("table").innerText();
+  await note.fill("even less");
+  await dialog.getByRole("button", { name: "Refine suggestion" }).click();
+  await expect(dialog.locator("#refine-message")).toHaveText(question);
+  await expect(note).toHaveValue("even less");
+  const reason = "The available prices do not establish a cheaper alternative.";
+  await page.route("**/api/planner/revise", (route) =>
+    route.fulfill({ json: { kind: "no_change", message: reason } }),
+  );
+  await note.fill("Find cheaper options");
+  await dialog.getByRole("button", { name: "Refine suggestion" }).click();
+  await expect(dialog.locator("#refine-message")).toHaveText(reason);
+  await expect(note).toHaveValue("Find cheaper options");
+  await expect(dialog.getByRole("table")).toHaveText(comparison, { useInnerText: true });
+});
 test("two refinements apply and undo as one edit", async ({ page }) => {
   await previewDelay(page);
   const dialog = page.getByRole("dialog");
@@ -609,9 +806,10 @@ test("Chicago refinement previews compare with the original and undo restores al
   await expect(page.getByRole("button", { name: "Undo LLM changes" })).toHaveCount(0);
 });
 test("failed refinement retains its preview and input until discarded", async ({ page }) => {
-  await previewDelay(page);
+  await sample(page);
   const snapshot = await page.evaluate(() => sessionStorage.getItem("voyager:draft:v1"));
   expect(snapshot).toBeTruthy();
+  await previewFixtureDelay(page);
   const dialog = page.getByRole("dialog");
   await page.route("**/api/planner/revise", (r) => r.abort());
   await dialog.getByLabel("Refinement request").fill("Move the park later");
@@ -627,27 +825,42 @@ test("failed refinement retains its preview and input until discarded", async ({
 test("duplicate refinement submits once and a discarded response cannot reopen its preview", async ({
   page,
 }) => {
-  await previewDelay(page);
   let calls = 0;
+  let reviews = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let finish!: () => void;
   const finished = new Promise<void>((resolve) => {
-    void page.route("**/api/planner/revise", async (route) => {
-      if (!route.request().postDataJSON().refinement) {
-        await route.continue();
-        return;
-      }
-      calls++;
-      await gate;
-      try {
-        await route.fulfill({ json: { kind: "clarification", message: "Outdated refinement" } });
-      } finally {
-        resolve();
-      }
-    });
+    finish = resolve;
   });
+  await page.route("**/api/planner/revise", async (route) => {
+    const { itinerary, dayIds, refinement } = route.request().postDataJSON();
+    if (!refinement) {
+      reviews++;
+      itinerary.days[0].activities[0].startTime = reviews === 1 ? "09:15" : "09:30";
+      await route.fulfill({
+        json: {
+          kind: "proposal",
+          proposal: itinerary,
+          dayIds,
+          baseRevision: itinerary.revision,
+          summary: "Review the new start time.",
+          review: { [dayIds[0]]: { firstStart: true } },
+        },
+      });
+      return;
+    }
+    calls++;
+    await gate;
+    try {
+      await route.fulfill({ json: { kind: "clarification", message: "Outdated refinement" } });
+    } finally {
+      finish();
+    }
+  });
+  await previewDelay(page);
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Refinement request").fill("Delay the first stop by 5 minutes");
   await dialog.locator("form").evaluate((form) => {
@@ -658,12 +871,17 @@ test("duplicate refinement submits once and a discarded response cannot reopen i
   await expect.poll(() => calls).toBe(1);
   await expect(dialog.getByRole("button", { name: "Apply changes" })).toBeDisabled();
   await dialog.getByRole("button", { name: "Discard changes" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page
+    .getByLabel("What would you like to change?", { exact: true })
+    .fill("Delay the first stop by 30 minutes");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
-  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("09:00 → 09:30");
   release();
   await finished;
   await expect(dialog.getByRole("alert")).toHaveCount(0);
-  await expect(dialog).toContainText("09:00 → 09:15");
+  await expect(dialog).toContainText("09:00 → 09:30");
+  expect(reviews).toBe(2);
   expect(calls).toBe(1);
 });
 test("appointment lock survives reopening, AI undo and manual edits", async ({ page, context }) => {
@@ -780,7 +998,9 @@ test("Chicago revision comparisons fit a narrow dialog and explain missing estim
   await dialog.getByText("Discard changes").click();
   await review("Compare the budget");
   await expect(dialog).toContainText("Day estimate (USD)");
-  await expect(dialog).toContainText("Total cost change unavailable");
+  await expect(dialog).toContainText(
+    "Some prices are unavailable, so we can’t confirm the total savings.",
+  );
   await dialog.getByText("Discard changes").click();
   await page.unroute("**/api/planner/revise");
   await review("Delay the first stop by 15 minutes");
@@ -834,10 +1054,7 @@ test("Undo LLM changes uses saved mutations and belongs to one trip", async ({ p
   await page.goto("/trips/" + second.id);
   await expect(page.locator(".timeline-item").first()).toContainText("09:00");
   await expect(undo).toHaveCount(0);
-  await page
-    .getByLabel("What would you like to change?", { exact: true })
-    .fill("Delay the first stop by 15 minutes");
-  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  await previewFixtureDelay(page);
   await page.route("**/api/plans/" + second.id, (route) =>
     route.request().method() === "PATCH" ? route.abort() : route.continue(),
   );

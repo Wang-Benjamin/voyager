@@ -94,10 +94,12 @@ function truncatedResponse(maxTokens: number, content = "") {
 function revisionOutput(dates: string[], museumId = "p5") {
   const output = outputForDates(dates);
   return {
-    ...output,
+    kind: "proposal",
+    message: null,
+    limitations: output.limitations,
     days: output.days.map((day) => ({
       ...day,
-      conditions: { fixedStops: [], firstStart: null, lessWalking: false },
+      conditions: { fixedStops: [], firstStart: null, walkingSubject: null, lessWalking: false },
       activities: day.activities.map((activity) => ({
         ...activity,
         target: null,
@@ -811,6 +813,37 @@ describe("bounded LLM inference", () => {
     expect(prompt.currentItinerary.days).toHaveLength(1);
     expect(prompt.currentItinerary.days[0].date).toBe(trip.days[0].date);
   });
+  it.each([
+    "Reduce walking",
+    "Find cheaper options",
+    "Add coffee break",
+    "Move my first stop later",
+  ])("sends %s to the revision model and handles its decision", async (feedback) => {
+    vi.stubEnv("GOOGLE_MAPS_SERVER_API_KEY", "");
+    const trip = makeDemoTrip(defaultTripInput())!;
+    fetchMock.mockResolvedValue(
+      response({
+        days: [],
+        limitations: [],
+        kind: "clarification",
+        message: "Which booking must stay at its original time?",
+      }),
+    );
+    const result = await reviseTrip(trip, [trip.days[0].id], feedback);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/chat/completions");
+    const prompt = JSON.parse(JSON.parse(String(init?.body)).messages[1].content);
+    expect(prompt.feedback).toBe(feedback);
+    expect(prompt.dates).toEqual([trip.days[0].date]);
+    if (feedback === "Find cheaper options") expect(result.kind).toBe("no_change");
+    else if (feedback === "Add coffee break") expect(result.kind).toBe("proposal");
+    else
+      expect(result).toEqual({
+        kind: "clarification",
+        message: "Which booking must stay at its original time?",
+      });
+  });
   it("repairs malformed output once and never enters an unbounded loop", async () => {
     fetchMock
       .mockResolvedValueOnce(response("not-json"))
@@ -842,7 +875,7 @@ describe("bounded LLM inference", () => {
     fetchMock.mockResolvedValue(response(revisionOutput([trip.days[0].date], "p1")));
     const result = await reviseTrip(trip, [trip.days[0].id], "Add a museum");
     expect(result).toMatchObject({
-      kind: "clarification",
+      kind: "no_change",
       message: expect.stringContaining("did not add a museum"),
     });
   });
@@ -878,7 +911,7 @@ describe("bounded LLM inference", () => {
               day.activities[1].startTime,
       );
       expect(result).toMatchObject({
-        kind: "clarification",
+        kind: "no_change",
         message: expect.stringContaining(
           persistent ? "Unlock it in the activity menu" : "protected stop",
         ),
