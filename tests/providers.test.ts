@@ -837,6 +837,7 @@ describe("bounded LLM inference", () => {
     expect(prompt.feedback).toBe(feedback);
     expect(prompt.dates).toEqual([trip.days[0].date]);
     if (feedback === "Find cheaper options") expect(result.kind).toBe("no_change");
+    else if (feedback === "Add coffee break") expect(result.kind).toBe("proposal");
     else
       expect(result).toEqual({
         kind: "clarification",

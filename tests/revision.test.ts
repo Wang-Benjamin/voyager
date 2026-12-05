@@ -1,3 +1,5 @@
+import { AppError } from "@/lib/server/errors";
+import * as geo from "@/lib/server/geoapify";
 import * as http from "@/lib/server/http";
 import * as models from "@/lib/server/planning-models";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
@@ -82,8 +84,8 @@ beforeEach(() => {
     };
   });
 });
-function fixture() {
-  const trip = makeDemoTrip(defaultTripInput())!;
+function fixture(input = defaultTripInput()) {
+  const trip = makeDemoTrip(input)!;
   trip.input.destination = "Chicago";
   trip.input.currency = "USD";
   const day = trip.days[0];
@@ -472,7 +474,7 @@ describe("review and apply scoped changes", () => {
       if (!priced) {
         expect(result).toMatchObject({
           kind: "no_change",
-          message: expect.stringContaining("prices are unavailable"),
+          message: expect.stringContaining("comparable prices"),
         });
         return;
       }
@@ -547,8 +549,8 @@ describe("review and apply scoped changes", () => {
             scenario === "locked"
               ? "locked"
               : scenario === "equal"
-                ? "available prices"
-                : "prices are unavailable",
+                ? "No cheaper alternative"
+                : "comparable prices",
           ),
         });
         return;
@@ -589,6 +591,119 @@ describe("review and apply scoped changes", () => {
     expect(result.proposal.days[0]).not.toEqual(day);
     expect(result.proposal.days[1]).toEqual(unpriced);
     expect(result.summary).toContain(unpriced.date);
+  });
+  it.each(["omitted", "named cafe", "no gap"])(
+    "repairs the actual added coffee activity: %s",
+    async (scenario) => {
+      const trip = fixture({
+          ...defaultTripInput(),
+          startDate: "2026-12-05",
+          endDate: "2026-12-07",
+        }),
+        day = trip.days[0];
+      day.activities = day.activities.slice(0, 2);
+      day.activities[0].name = "Chicago Cultural Center";
+      day.activities[0].keepPlaceAndTime = true;
+      day.activities[1].startTime = scenario === "no gap" ? "10:00" : "12:30";
+      const cafe = {
+        ...demoCandidates("Lisbon")!.candidates[0],
+        id: "test-cafe",
+        name: "Corner Café Chicago",
+        category: "food" as const,
+        location: day.activities[0].location,
+        hours: null,
+      };
+      vi.mocked(places.retrievePlaces).mockResolvedValue({
+        candidates: scenario === "named cafe" ? [cafe] : [],
+        timezone: "America/Chicago",
+        center: day.activities[0].location!,
+      });
+      const original = structuredClone(trip);
+      suggest(scenario === "named cafe" ? [change(null, "09:10", "p1", 20)] : []);
+      const result = await reviseTrip(trip, [day.id], "Add coffee break");
+      expect(trip).toEqual(original);
+      if (scenario === "no gap") {
+        expect(result).toMatchObject({
+          kind: "no_change",
+          message: expect.stringContaining("no gap"),
+        });
+        return;
+      }
+      if (result.kind !== "proposal") throw Error(result.message);
+      const [first, coffee, last] = result.proposal.days[0].activities;
+      expect(first).toEqual(day.activities[0]);
+      expect(last).toEqual(day.activities[1]);
+      expect(coffee.name).toBe(scenario === "named cafe" ? cafe.name : "Coffee break");
+      expect(coffee.startTime >= "09:45" && coffee.startTime < "12:30").toBe(true);
+      expect(result.summary).toContain(scenario === "named cafe" ? cafe.name : "location TBD");
+    },
+  );
+  it.each(["same currency", "secondary free"])(
+    "recovers a sparse cost improvement after an empty model proposal: %s",
+    async (scenario) => {
+      const trip = fixture({
+          ...defaultTripInput(),
+          startDate: "2026-12-05",
+          endDate: "2026-12-07",
+        }),
+        day = trip.days[0];
+      trip.input.currency = "EUR";
+      trip.input.travelers = 2;
+      for (const a of day.activities) {
+        a.cost = null;
+        a.costRange = null;
+      }
+      const old = day.activities[0];
+      if (scenario === "same currency") {
+        old.costRange = { currency: "USD", min: 3000, max: 4000 };
+        old.costBasis = "group";
+      }
+      const p = {
+        ...demoCandidates("Lisbon")!.candidates[0],
+        id: "gallery-alt",
+        name: "Community Gallery",
+        category: old.category,
+        hours: null,
+        priceLevel: null,
+        costRange: scenario === "same currency" ? { currency: "USD", min: 500, max: 1000 } : null,
+      };
+      vi.mocked(places.retrievePlaces).mockResolvedValue({
+        candidates: [p],
+        timezone: "America/Chicago",
+        center: old.location!,
+      });
+      const second = vi.spyOn(geo, "retrievePlaces").mockResolvedValue({
+        candidates: [{ ...p, id: "osm-free", priceLevel: "PRICE_LEVEL_FREE" }],
+        timezone: "America/Chicago",
+        center: old.location!,
+      });
+      vi.stubEnv("GEOAPIFY_API_KEY", "fixture");
+      const original = structuredClone(trip);
+      suggest([]);
+      const result = await reviseTrip(trip, [day.id], "Find cheaper options");
+      if (result.kind !== "proposal") throw Error(result.message);
+      const facts = result.review?.[day.id];
+      expect(facts?.verifiedGoals?.join(" ")).toContain(
+        scenario === "same currency" ? "USD" : "net savings cannot be confirmed",
+      );
+      expect(facts?.budget?.after.unknown).toBeGreaterThan(0);
+      if (scenario === "same currency")
+        expect(facts?.verifiedGoals?.join(" ")).toContain("Estimated saving for this stop");
+      expect(second).toHaveBeenCalledTimes(scenario === "same currency" ? 0 : 1);
+      expect(result.proposal.days[0].activities.slice(1)).toEqual(day.activities.slice(1));
+      expect(trip).toEqual(original);
+    },
+  );
+  it("can plan an unlocated break when place search finds too few venues", async () => {
+    const trip = fixture({ ...defaultTripInput(), startDate: "2026-12-05", endDate: "2026-12-07" }),
+      day = trip.days[0];
+    vi.mocked(places.retrievePlaces).mockRejectedValue(
+      new AppError(422, "INSUFFICIENT_PLACES", "Too few matches."),
+    );
+    suggest([]);
+    const result = await reviseTrip(trip, [day.id], "Add coffee break");
+    if (result.kind !== "proposal") throw Error(result.message);
+    expect(result.summary).toContain("location TBD");
   });
   it("schedules a coffee break without moving existing stops or guessing a price", async () => {
     const trip = fixture(),

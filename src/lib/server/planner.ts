@@ -17,6 +17,7 @@ import {
 } from "../domain/schema";
 import { isDemo, required } from "./config";
 import { retrievePlaces } from "./places";
+import { retrievePlaces as geoCostPlaces } from "./geoapify";
 import {
   providerJson,
   ProviderResponseError,
@@ -50,7 +51,8 @@ import { fitPlaceSchedule } from "./place-schedule";
 import {
   coffeeGoal,
   coffeeWindows,
-  fitCoffee,
+  coffeeEdit,
+  isCoffeePlace,
   walkingTrials,
   costEdit,
   costGoal,
@@ -765,18 +767,6 @@ export async function reviseTrip(
       [...requests.values()].flatMap((request) => [...request.locked, ...request.keptPlaces]),
     );
     const changes = new Map<string, Itinerary["days"][number]>();
-    const candidates = isDemo()
-      ? (demoCandidates(trip.input.destination, true)?.candidates ?? [])
-      : (
-          await retrievePlaces(
-            trip.input,
-            [...requests.values()].some((r) => r.remaining.some((c) => costGoal.test(c))),
-          )
-        ).candidates;
-    const summaries: string[] = [];
-    const review: Record<string, DayReview> = Object.fromEntries(
-      scope.map((id) => [id, { replacements: [] }]),
-    );
     const costOnly =
       !refinement &&
       [...requests.values()].every(
@@ -786,6 +776,33 @@ export async function reviseTrip(
           r.remaining.length &&
           r.remaining.every((c) => costGoal.test(c)),
       );
+    const coffeeOnly =
+      !refinement &&
+      [...requests.values()].every(
+        (r) =>
+          !r.first && !r.walking && r.remaining.length === 1 && coffeeGoal.test(r.remaining[0]),
+      );
+    const retrieved = isDemo()
+      ? (demoCandidates(trip.input.destination, true)?.candidates ?? [])
+      : (
+          await retrievePlaces(
+            trip.input,
+            [...requests.values()].some((r) => r.remaining.some((c) => costGoal.test(c))),
+          ).catch((error: unknown) => {
+            if (
+              (coffeeOnly || costOnly) &&
+              error instanceof AppError &&
+              error.code === "INSUFFICIENT_PLACES"
+            )
+              return { candidates: [] };
+            throw error;
+          })
+        ).candidates;
+    const candidates = [...retrieved];
+    const summaries: string[] = [];
+    const review: Record<string, DayReview> = Object.fromEntries(
+      scope.map((id) => [id, { replacements: [] }]),
+    );
     const coffeeSlots = Object.fromEntries(
       await Promise.all(
         selected
@@ -820,18 +837,49 @@ export async function reviseTrip(
       },
       options,
     );
-    if (costOnly && (output.kind === "clarification" || output.kind === "no_change")) {
+    const skipped = new Map<string, string>();
+    if (costOnly || coffeeOnly) {
       validatingProposal = true;
-      const reasons: string[] = [];
-      output.days = selected.map((day) => {
+      let checkedSecondary = false;
+      const patches = [];
+      for (const day of selected) {
+        const request = requests.get(day.id)!;
+        const suggestions = output.days.find((p) => p.date === day.date)?.activities ?? [];
         let activities: ModelOutput["days"][number]["activities"] = [];
         try {
-          activities = costEdit(trip, day, requests.get(day.id)!, candidates);
+          if (coffeeOnly)
+            activities = [coffeeEdit(trip, day, coffeeSlots[day.date], candidates, suggestions)];
+          else {
+            let choice = costEdit(trip, day, request, candidates, suggestions);
+            if (
+              !choice.edit &&
+              choice.eligible &&
+              !checkedSecondary &&
+              !isDemo() &&
+              process.env.GEOAPIFY_API_KEY &&
+              !candidates.some((p) => p.source.provider === "geoapify")
+            ) {
+              checkedSecondary = true;
+              // A successful Google search can still lack prices. Geoapify can supply explicit OSM fee evidence.
+              const extra = await geoCostPlaces(trip.input, true).catch(() => undefined);
+              options.signal?.throwIfAborted();
+              if (extra) {
+                candidates.push(
+                  ...extra.candidates.filter(
+                    (p) => !candidates.some((existing) => existing.id === p.id),
+                  ),
+                );
+                choice = costEdit(trip, day, request, candidates, suggestions);
+              }
+            }
+            if (!choice.edit) throw new RevisionConflict(choice.reason);
+            activities = [choice.edit];
+          }
         } catch (error) {
           if (!(error instanceof RevisionConflict)) throw error;
-          reasons.push(error.message);
+          skipped.set(day.id, error.message);
         }
-        return {
+        patches.push({
           date: day.date,
           title: day.title,
           conditions: {
@@ -841,10 +889,12 @@ export async function reviseTrip(
             walkingSubject: null,
           },
           activities,
-        };
-      });
-      if (output.days.some((day) => day.activities.length)) output.kind = "proposal";
-      else return { kind: "no_change", message: reasons.join(" ") };
+        });
+      }
+      if (skipped.size === selected.length)
+        return { kind: "no_change", message: [...skipped.values()].join(" ") };
+      output.days = patches;
+      output.kind = "proposal";
     }
     if ((output.kind === "clarification" || output.kind === "no_change") && output.message)
       return { kind: output.kind, message: output.message };
@@ -853,7 +903,6 @@ export async function reviseTrip(
       const original = selected.find((d) => d.date === patch.date)!;
       const request = requests.get(original.id)!;
       const conditions = revisionConditions.parse(patch.conditions);
-      if (costOnly) conditions.lessWalking = false;
       const earlier = refinement?.conditions[original.id];
       const soleWalkingGoal =
         earlier?.walking && !earlier.firstStart && !earlier.goalClauses.length;
@@ -873,31 +922,14 @@ export async function reviseTrip(
           message: "What would you like less of: walking, spending, or scheduled activities?",
         };
       }
-      patch.conditions = conditions;
-      if (
-        coffeeSlots[original.date] &&
-        request.remaining.length === 1 &&
-        !request.first &&
-        !request.walking &&
-        !refinement
-      ) {
-        const coffee = patch.activities.find(
-          (a) => a.candidateId === "coffeeBreak" && a.target === null,
-        );
-        if (coffee) patch.activities = [fitCoffee(original, coffeeSlots[original.date], coffee)];
-      }
-      if (
-        refinement?.conditions[original.id]?.walking &&
-        revisionConditions.parse(patch.conditions).lessWalking
-      )
-        furtherWalking.add(original.id);
+      if (earlier?.walking && conditions.lessWalking) furtherWalking.add(original.id);
       changes.set(
         original.id,
         applyRevisionEdits(
           original,
           patch,
           candidates,
-          requests.get(original.id)!,
+          request,
           (place, edit) => ({ ...activityFromPlace(place, edit), ...placePricing(place) }),
           review[original.id].replacements,
         ),
@@ -908,25 +940,27 @@ export async function reviseTrip(
       const prior = refinement?.conditions[original.id];
       const request = requests.get(original.id)!;
       let day = changes.get(original.id)!;
-      if (
-        !refinement &&
-        selected.length > 1 &&
-        request.remaining.length &&
-        request.remaining.every((c) => costGoal.test(c)) &&
-        !request.walking &&
-        !request.first &&
-        JSON.stringify(day) === JSON.stringify(original)
-      ) {
-        summaries.push("No verified lower-cost change on " + day.date + ".");
+      if (skipped.has(day.id)) {
+        summaries.push(skipped.get(day.id)!);
         continue;
       }
-      if (
-        request.remaining.some((c) => coffeeGoal.test(c)) &&
-        !day.activities.some(
-          (a) => a.name === "Coffee break" && !original.activities.some((old) => old.id === a.id),
-        )
-      )
-        throw new RevisionConflict("The proposal did not add a coffee break on " + day.date + ".");
+      const addedCoffee = day.activities.find(
+        (a) =>
+          !original.activities.some((old) => old.id === a.id) &&
+          (a.name === "Coffee break" ||
+            candidates.some((p) => p.id === a.placeId && isCoffeePlace(p))),
+      );
+      if (request.remaining.some((c) => coffeeGoal.test(c))) {
+        if (!addedCoffee)
+          throw new RevisionConflict(
+            "The proposal did not add a coffee break on " + day.date + ".",
+          );
+        summaries.push(
+          addedCoffee.placeId
+            ? "Coffee break at " + addedCoffee.name + " at " + addedCoffee.startTime + "."
+            : "Coffee break at " + addedCoffee.startTime + " · location TBD.",
+        );
+      }
       if (request.walking) {
         if (
           request.differentOrder &&

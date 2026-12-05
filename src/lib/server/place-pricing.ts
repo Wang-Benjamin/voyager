@@ -58,8 +58,8 @@ export function placePricing(
 export function compareAlternative(activity: Activity, place: PlaceCandidate, input: TripInput) {
   const before = activityCostRange(activity, input.travelers, input.currency);
   const after = activityCostRange(placePricing(place), input.travelers, input.currency);
-  if (!after || after.currency !== input.currency || after.max === null) return "unknown";
-  if (before?.currency === input.currency)
+  if (!after || after.max === null) return "unknown";
+  if (before?.currency === after.currency)
     return after.max < before.min ? "lower estimate" : "not cheaper";
   return !before && after.max === 0 ? "free option; original price unknown" : "unknown";
 }

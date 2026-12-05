@@ -58,17 +58,20 @@ globalThis.fetch = async function (input, init) {
       date,
       title: "Day",
       conditions: { fixedStops: [], firstStart: null, walkingSubject: null, lessWalking: false },
-      activities: [
-        {
-          target: candidateId === "coffeeBreak" ? null : stop.target,
-          candidateId,
-          startTime,
-          duration: candidateId === "coffeeBreak" ? 20 : stop.duration,
-          cost: null,
-          costBasis: "person",
-          description: "",
-        },
-      ],
+      activities:
+        candidateId === "coffeeBreak"
+          ? []
+          : [
+              {
+                target: candidateId === "coffeeBreak" ? null : stop.target,
+                candidateId,
+                startTime,
+                duration: candidateId === "coffeeBreak" ? 20 : stop.duration,
+                cost: null,
+                costBasis: "person",
+                description: "",
+              },
+            ],
     };
   });
   return Response.json({

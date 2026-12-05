@@ -376,6 +376,68 @@ export function fitCoffee(day: TripDay, windows: ReturnType<typeof coffeeWindows
   };
 }
 
+export function isCoffeePlace(place: PlaceCandidate) {
+  return (
+    place.category === "food" &&
+    /(?:\bcaf[eé]s?(?!\p{L})|\bcoffee\b|\bespresso\b)/iu.test(place.name)
+  );
+}
+
+export function coffeeEdit(
+  trip: Itinerary,
+  day: TripDay,
+  windows: ReturnType<typeof coffeeWindows>,
+  candidates: PlaceCandidate[],
+  suggested: Edit[],
+) {
+  if (day.activities.length >= 12)
+    return fail("The schedule on " + day.date + " already has the maximum of 12 stops.");
+  const cafes = candidates.filter((p) => isCoffeePlace(p) && availablePlace(day, p) && p.location);
+  const preferred = suggested.find(
+    (e) =>
+      e.target === null &&
+      (e.candidateId === "coffeeBreak" || cafes.some((p) => p.id === e.candidateId)),
+  );
+  const edit = fitCoffee(day, windows, {
+    target: null,
+    candidateId: "coffeeBreak",
+    startTime: preferred?.startTime ?? windows[0]?.start ?? "00:00",
+    duration: preferred?.duration ?? 20,
+    description: "",
+    cost: null,
+    costBasis: "person",
+  });
+  for (const place of cafes.sort(
+    (a, b) => Number(b.id === preferred?.candidateId) - Number(a.id === preferred?.candidateId),
+  )) {
+    const visit = {
+      ...coffeeBreak(edit),
+      name: place.name,
+      location: place.location,
+      hours: place.hours,
+    };
+    for (const w of windows) {
+      const index = day.activities.findIndex(
+        (a) => minutes(a.startTime) + a.duration === minutes(w.start),
+      );
+      const prev = day.activities[index],
+        next = day.activities[index + 1];
+      if (!prev?.location || !next?.location) continue;
+      const transfer = (from: Activity, to: Activity) =>
+        minutes(reflowDay([from, to], "00:00", [], trip.input.transport)[1].startTime) -
+        from.duration;
+      const start = minutes(w.start) + transfer(prev, visit);
+      const end = Math.min(minutes(w.end), minutes(next.startTime) - transfer(visit, next));
+      if (start + edit.duration > end) continue;
+      const startTime = clock(start);
+      const activities = day.activities.toSpliced(index + 1, 0, { ...visit, startTime });
+      if (!scheduleIssue(trip, { ...day, activities }))
+        return { ...edit, candidateId: place.id, startTime };
+    }
+  }
+  return edit;
+}
+
 function coffeeBreak(edit: Edit): Activity {
   return {
     id: crypto.randomUUID(),
@@ -473,7 +535,7 @@ export function checkRequestedGoals(
         if (
           !added.length &&
           optionalUnpaid(old) &&
-          price?.currency === trip.input.currency &&
+          price &&
           price.min > 0 &&
           !old.keepPlaceAndTime
         ) {
@@ -482,6 +544,8 @@ export function checkRequestedGoals(
               old.name +
               ". Estimated group cost reduction: " +
               moneyRange(price.min, price.max, price.currency) +
+              " " +
+              price.currency +
               ".",
           );
           return { before: before.estimates[0], after: after.estimates[0] };
@@ -510,17 +574,27 @@ export function checkRequestedGoals(
         if (!old || !next) return [];
         const low = activityCostRange(old, trip.input.travelers, trip.input.currency);
         const high = activityCostRange(next, trip.input.travelers, trip.input.currency);
-        return low?.currency === trip.input.currency &&
-          high?.currency === low.currency &&
-          high.max !== null &&
-          high.max < low.min
-          ? [{ old, next }]
+        return low && high?.currency === low.currency && high.max !== null && high.max < low.min
+          ? [
+              {
+                old,
+                next,
+                saving:
+                  moneyRange(
+                    low.min - high.max,
+                    low.max === null ? null : low.max - high.min,
+                    low.currency,
+                  ) +
+                  " " +
+                  low.currency,
+              },
+            ]
           : [];
       })[0];
       if (pair) {
         const rangeLabel = (a: Activity) => {
           const r = activityCostRange(a, trip.input.travelers, trip.input.currency)!;
-          return moneyRange(r.min, r.max, r.currency);
+          return moneyRange(r.min, r.max, r.currency) + " " + r.currency;
         };
         verifiedGoals.push(
           "Group estimate: " +
@@ -531,6 +605,8 @@ export function checkRequestedGoals(
             pair.next.name +
             " " +
             rangeLabel(pair.next) +
+            ". Estimated saving for this stop: " +
+            pair.saving +
             ".",
         );
       }
@@ -539,7 +615,9 @@ export function checkRequestedGoals(
       if (
         !added.length ||
         !removed.length ||
-        (incomplete ? !pair : newPrices.totalMax! >= oldPrices.total)
+        (incomplete
+          ? !pair || added.length !== 1 || removed.length !== 1
+          : newPrices.totalMax! >= oldPrices.total)
       )
         return fail(
           incomplete
@@ -574,7 +652,12 @@ type CandidateActivity = (place: PlaceCandidate, original: Activity) => Activity
 function availablePlace(day: TripDay, place: PlaceCandidate) {
   return !day.activities.some(
     (a) =>
-      a.placeId === place.id || (place.googlePlaceId && a.googlePlaceId === place.googlePlaceId),
+      a.placeId === place.id ||
+      (place.googlePlaceId && a.googlePlaceId === place.googlePlaceId) ||
+      (a.name.toLowerCase() === place.name.toLowerCase() &&
+        a.location &&
+        place.location &&
+        haversine(a.location, place.location) < 150),
   );
 }
 
@@ -627,13 +710,14 @@ export function walkingTrials(
   ];
 }
 
-// Recover a delegated price decision when the model asks the traveler to choose.
+// Verify one local improvement, preferring a model-selected edit among comparable options.
 export function costEdit(
   trip: Itinerary,
   day: TripDay,
   request: Request,
   places: PlaceCandidate[],
-): Edit[] {
+  suggestions: Edit[] = [],
+): { edit: Edit; reason?: undefined } | { edit?: undefined; reason: string; eligible: boolean } {
   const options: { rank: number; edit: Edit }[] = [];
   let comparable = false;
   let eligible = false;
@@ -655,37 +739,48 @@ export function costEdit(
       costBasis: "person" as const,
       description: "",
     };
-    if (
-      day.activities.length > 1 &&
-      before?.currency === trip.input.currency &&
-      before.min > 0 &&
-      optionalUnpaid(a)
-    )
+    if (day.activities.length > 1 && before && before.min > 0 && optionalUnpaid(a))
       options.push({ rank: 1, edit: { ...edit, candidateId: "remove" } });
     for (const p of places) {
       if (!availablePlace(day, p) || (a.category === "food") !== (p.category === "food")) continue;
       const reason = compareAlternative(a, p, trip.input);
       comparable ||= reason === "lower estimate" || reason === "not cheaper";
       if (reason === "unknown" || reason === "not cheaper") continue;
-      const activities = day.activities.map((x) =>
-        x === a ? { ...a, name: p.name, hours: p.hours, openingHours: p.openingHours } : x,
-      );
-      if (!scheduleIssue(trip, { ...day, activities }))
+      const suggested = suggestions.find((e) => e.target === edit.target && e.candidateId === p.id);
+      const startTimes = new Set([a.startTime]);
+      if (!request.remaining.some((c) => /same schedule|current schedule/i.test(c))) {
+        if (suggested) startTimes.add(suggested.startTime);
+        const weekday = new Date(day.date + "T12:00:00Z").getUTCDay();
+        for (const window of p.hours ?? []) {
+          if (window.weekday === weekday && window.opens > a.startTime)
+            startTimes.add(window.opens);
+        }
+      }
+      for (const startTime of startTimes) {
+        const activities = day.activities.map((x) =>
+          x === a
+            ? { ...a, name: p.name, hours: p.hours, openingHours: p.openingHours, startTime }
+            : x,
+        );
+        if (scheduleIssue(trip, { ...day, activities })) continue;
         options.push({
           rank: reason === "lower estimate" ? 0 : 2,
-          edit: { ...edit, candidateId: p.id },
+          edit: { ...edit, candidateId: p.id, startTime },
         });
+        break;
+      }
     }
   }
-  const best = options.sort((a, b) => a.rank - b.rank)[0];
-  if (best) return [best.edit];
-  if (!eligible)
-    return fail("All stops on " + day.date + " are protected by a booking, lock or keep request.");
-  return fail(
-    comparable
+  const preferred = (e: Edit) =>
+    Number(suggestions.some((s) => s.target === e.target && s.candidateId === e.candidateId));
+  const best = options.sort((a, b) => a.rank - b.rank || preferred(b.edit) - preferred(a.edit))[0];
+  if (best) return { edit: best.edit };
+  const reason = !eligible
+    ? "All stops on " + day.date + " are booked, locked or marked to keep."
+    : comparable
       ? "No cheaper alternative fits the schedule on " + day.date + "."
-      : "There are not enough comparable prices for eligible stops on " + day.date + ".",
-  );
+      : "There are not enough comparable prices for eligible stops on " + day.date + ".";
+  return { reason, eligible };
 }
 
 export async function verifyWalking(
