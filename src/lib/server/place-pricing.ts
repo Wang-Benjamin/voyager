@@ -1,7 +1,12 @@
 import "server-only";
 import { z } from "zod";
-import { priceLevelSchema, type Activity, type PlaceCandidate } from "../domain/schema";
-import { toMinor } from "../domain/itinerary";
+import {
+  priceLevelSchema,
+  type Activity,
+  type TripInput,
+  type PlaceCandidate,
+} from "../domain/schema";
+import { activityCostRange, toMinor } from "../domain/itinerary";
 
 const amount = z.object({
   currencyCode: z.string().regex(/^[A-Z]{3}$/),
@@ -48,4 +53,13 @@ export function placePricing(
     costBasis: "person",
     costStatus: free || place.costRange ? "source" : "unknown",
   };
+}
+
+export function compareAlternative(activity: Activity, place: PlaceCandidate, input: TripInput) {
+  const before = activityCostRange(activity, input.travelers, input.currency);
+  const after = activityCostRange(placePricing(place), input.travelers, input.currency);
+  if (!after || after.currency !== input.currency || after.max === null) return "unknown";
+  if (before?.currency === input.currency)
+    return after.max < before.min ? "lower estimate" : "not cheaper";
+  return !before && after.max === 0 ? "free option; original price unknown" : "unknown";
 }

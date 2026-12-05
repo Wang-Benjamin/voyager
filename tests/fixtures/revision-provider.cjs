@@ -41,7 +41,8 @@ globalThis.fetch = async function (input, init) {
     let stop = first,
       candidateId = "existing",
       offset = 0;
-    if (delay) offset = Number(delay[1]);
+    if (prompt.feedback === "Reduce walking") offset = 0;
+    else if (delay) offset = Number(delay[1]);
     else if (/coffee/i.test(prompt.feedback)) {
       candidateId = "coffeeBreak";
       offset = first.duration;
@@ -56,7 +57,7 @@ globalThis.fetch = async function (input, init) {
     return {
       date,
       title: "Day",
-      conditions: { fixedStops: [], firstStart: null, lessWalking: false },
+      conditions: { fixedStops: [], firstStart: null, walkingSubject: null, lessWalking: false },
       activities: [
         {
           target: candidateId === "coffeeBreak" ? null : stop.target,

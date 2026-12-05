@@ -70,6 +70,7 @@ beforeEach(() => {
                     conditions: {
                       fixedStops: [],
                       firstStart: null,
+                      walkingSubject: null,
                       lessWalking: requestsFurtherWalking,
                     },
                     activities: edits[i] ?? [],
@@ -113,10 +114,132 @@ describe("review and apply scoped changes", () => {
         kind: "clarification",
         message: "Would you prefer less walking, lower costs, or fewer activities?",
       };
+      const route = vi.spyOn(google, "googleRoute");
       expect(await reviseTrip(trip, [day.id], feedback)).toEqual(modelDecision);
+      expect(route).not.toHaveBeenCalled();
       expect(http.providerJson).toHaveBeenCalledTimes(1);
     },
   );
+  it.each(["less", "a little less please"])(
+    "stops an ungrounded walking proposal before route validation: %s",
+    async (feedback) => {
+      const trip = fixture();
+      requestsFurtherWalking = true;
+      const route = vi.spyOn(google, "googleRoute");
+      const result = await reviseTrip(trip, [trip.days[0].id], feedback);
+      expect(result).toMatchObject({
+        kind: "clarification",
+        message: expect.stringContaining("spending"),
+      });
+      expect(route).not.toHaveBeenCalled();
+    },
+  );
+  it("recovers an unchanged walking suggestion, then handles a fresh cost request independently", async () => {
+    const trip = fixture(),
+      day = trip.days[0];
+    trip.input.startDate = "2026-12-05";
+    trip.input.endDate = "2026-12-07";
+    trip.days.forEach((d, i) => {
+      d.date = ["2026-12-05", "2026-12-06", "2026-12-07"][i];
+    });
+    day.activities[1].keepPlaceAndTime = true;
+    trip.input.currency = "EUR";
+    day.activities.forEach((a) => {
+      a.cost = null;
+      a.costRange = null;
+    });
+    day.activities[0].cost = 1000;
+    const p = {
+      ...demoCandidates("Lisbon")!.candidates[0],
+      id: "local-gallery",
+      category: day.activities[0].category,
+      name: "Community Gallery",
+      costRange: { min: 300, max: 300, currency: "EUR" },
+    };
+    vi.mocked(places.retrievePlaces).mockResolvedValue({
+      candidates: [p],
+      timezone: "America/Chicago",
+      center: { lat: 41, lng: -87 },
+    });
+    const route = vi.spyOn(google, "googleRoute").mockImplementation(async (stops) => ({
+      status: "live",
+      path: [],
+      legs: stops.slice(1).map((s, i) => ({
+        fromId: stops[i].id,
+        toId: s.id,
+        minutes: 2,
+        meters: stops.every((a, j) => a.id === day.activities[j].id) ? 300 : 100,
+      })),
+    }));
+    suggest([]);
+    const walk = await reviseTrip(trip, [day.id], "Reduce walking");
+    if (walk.kind !== "proposal") throw Error(walk.message);
+    expect(walk.review?.[day.id].walking).toMatchObject({ beforeMeters: 900, afterMeters: 300 });
+    expect(walk.proposal.days[0].activities[1]).toEqual(day.activities[1]);
+    expect(walk.proposal.days.slice(1)).toEqual(trip.days.slice(1));
+    route.mockClear();
+    modelDecision = { kind: "clarification", message: "Should I prioritize walking or spending?" };
+    const cost = await reviseTrip(trip, [day.id], "Find cheaper options");
+    if (cost.kind !== "proposal") throw Error(cost.message);
+    expect(cost.proposal.days[0].activities[0].name).toBe(p.name);
+    expect(cost.review?.[day.id].budget?.after.unknown).toBeGreaterThan(0);
+    expect(route).not.toHaveBeenCalled();
+    const messages = JSON.parse(
+      String(vi.mocked(http.providerJson).mock.lastCall?.[1]?.body),
+    ).messages;
+    expect(JSON.parse(messages[1].content)).not.toHaveProperty("previousRequests");
+  });
+  it.each([true, false])(
+    "repairs overlapping coffee only when a travel-aware gap exists: %s",
+    async (open) => {
+      const trip = fixture(),
+        day = trip.days[0];
+      day.activities = day.activities.slice(0, 2);
+      day.activities[0].name = "Chicago Cultural Center";
+      day.activities[0].keepPlaceAndTime = true;
+      day.activities[1].startTime = open ? "11:30" : "10:00";
+      const original = structuredClone(day);
+      suggest([change(null, "09:10", "coffeeBreak", 20)]);
+      const result = await reviseTrip(trip, [day.id], "Add coffee break");
+      expect(day).toEqual(original);
+      if (open) {
+        if (result.kind !== "proposal") throw Error(result.message);
+        expect(result.proposal.days[0].activities[1]).toMatchObject({
+          name: "Coffee break",
+          startTime: "09:45",
+        });
+      } else
+        expect(result).toMatchObject({
+          kind: "no_change",
+          message: expect.stringContaining("no gap"),
+        });
+    },
+  );
+  it("reserves measured travel time before offering coffee windows to the model", async () => {
+    vi.stubEnv("GOOGLE_MAPS_SERVER_API_KEY", "fixture");
+    const trip = fixture(),
+      day = trip.days[0];
+    vi.spyOn(google, "googleRoute").mockResolvedValue({
+      status: "live",
+      path: [],
+      legs: day.activities.slice(1).map((a, i) => ({
+        fromId: day.activities[i].id,
+        toId: a.id,
+        minutes: i === 0 ? 165 : 20,
+        meters: 1000,
+      })),
+    });
+    suggest([change(null, "09:45", "coffeeBreak", 20)]);
+    const result = await reviseTrip(trip, [day.id], "Add coffee break");
+    if (result.kind !== "proposal") throw Error(result.message);
+    expect(
+      result.proposal.days[0].activities.find((a) => a.name === "Coffee break")?.startTime,
+    ).toBe("13:15");
+    const messages = JSON.parse(
+      String(vi.mocked(http.providerJson).mock.lastCall?.[1]?.body),
+    ).messages;
+    expect(JSON.parse(messages[1].content).coffeeSlots[day.date][0].start).toBe("13:15");
+  });
   it("includes multiple prior goals when a refinement needs clarification", async () => {
     const trip = fixture(),
       day = trip.days[0],
@@ -136,7 +259,32 @@ describe("review and apply scoped changes", () => {
       previousRequests: history,
     });
   });
-  it("returns the model's reason for a clear but infeasible cost request", async () => {
+  it("rejects an unsupported walking interpretation of a multi-goal refinement", async () => {
+    const trip = fixture(),
+      day = trip.days[0];
+    const route = vi.spyOn(google, "googleRoute");
+    requestsFurtherWalking = true;
+    const result = await reviseTrip(trip, [day.id], "even less", {
+      refinement: {
+        days: [day],
+        history: ["Less walking and reduce cost"],
+        conditions: {
+          [day.id]: {
+            walking: true,
+            firstStart: false,
+            fixed: [],
+            keepPlaces: false,
+            keptPlaces: [],
+            replacements: [],
+            goalClauses: ["reduce cost"],
+          },
+        },
+      },
+    });
+    expect(result.kind).toBe("clarification");
+    expect(route).not.toHaveBeenCalled();
+  });
+  it("checks price evidence before explaining a clear but infeasible cost request", async () => {
     const trip = fixture(),
       day = trip.days[0];
     modelDecision = {
@@ -145,7 +293,7 @@ describe("review and apply scoped changes", () => {
     };
     expect(await reviseTrip(trip, [day.id], "Find cheaper options")).toEqual({
       kind: "no_change",
-      message: "There are no comparable prices for alternatives to Gallery.",
+      message: expect.stringContaining("comparable prices"),
     });
   });
   it("accepts a spacing goal stated without a predefined phrase", async () => {
@@ -324,7 +472,7 @@ describe("review and apply scoped changes", () => {
       if (!priced) {
         expect(result).toMatchObject({
           kind: "no_change",
-          message: expect.stringContaining("available prices"),
+          message: expect.stringContaining("prices are unavailable"),
         });
         return;
       }
@@ -400,7 +548,7 @@ describe("review and apply scoped changes", () => {
               ? "locked"
               : scenario === "equal"
                 ? "available prices"
-                : "available prices",
+                : "prices are unavailable",
           ),
         });
         return;
@@ -587,7 +735,7 @@ describe("review and apply scoped changes", () => {
     suggest([change("s1", "09:00", "p1")]);
     const result = await reviseTrip(trip, [day.id], walking);
     if (result.kind !== "proposal") throw Error(result.message);
-    expect(originalOrders).toBe(1);
+    expect(originalOrders).toBe(3);
     expect(result.proposal.days[0].activities.filter((a) => !originalIds.has(a.id))).toHaveLength(
       1,
     );

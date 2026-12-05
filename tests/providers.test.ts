@@ -99,7 +99,7 @@ function revisionOutput(dates: string[], museumId = "p5") {
     limitations: output.limitations,
     days: output.days.map((day) => ({
       ...day,
-      conditions: { fixedStops: [], firstStart: null, lessWalking: false },
+      conditions: { fixedStops: [], firstStart: null, walkingSubject: null, lessWalking: false },
       activities: day.activities.map((activity) => ({
         ...activity,
         target: null,
@@ -818,7 +818,8 @@ describe("bounded LLM inference", () => {
     "Find cheaper options",
     "Add coffee break",
     "Move my first stop later",
-  ])("sends %s to the revision model and honors its clarification", async (feedback) => {
+  ])("sends %s to the revision model and handles its decision", async (feedback) => {
+    vi.stubEnv("GOOGLE_MAPS_SERVER_API_KEY", "");
     const trip = makeDemoTrip(defaultTripInput())!;
     fetchMock.mockResolvedValue(
       response({
@@ -835,10 +836,12 @@ describe("bounded LLM inference", () => {
     const prompt = JSON.parse(JSON.parse(String(init?.body)).messages[1].content);
     expect(prompt.feedback).toBe(feedback);
     expect(prompt.dates).toEqual([trip.days[0].date]);
-    expect(result).toEqual({
-      kind: "clarification",
-      message: "Which booking must stay at its original time?",
-    });
+    if (feedback === "Find cheaper options") expect(result.kind).toBe("no_change");
+    else
+      expect(result).toEqual({
+        kind: "clarification",
+        message: "Which booking must stay at its original time?",
+      });
   });
   it("repairs malformed output once and never enters an unbounded loop", async () => {
     fetchMock
