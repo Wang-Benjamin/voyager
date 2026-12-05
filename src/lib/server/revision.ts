@@ -270,13 +270,14 @@ export function applyRevisionEdits(
     if (target && request.keptPlaces.has(target.id) && edit.candidateId !== "existing")
       return fail("The proposal must retain " + target.name + ".");
     if (target?.keepPlaceAndTime) return fail(appointmentConflict(target));
-    if (
-      (edit.target !== null && !target) ||
-      (target && (request.locked.has(target.id) || touched.has(target.id)))
-    )
-      throw new RevisionConflict(
-        "The proposal refers to a missing, repeated or protected stop on " + original.date + ".",
+    if (edit.target !== null && !target)
+      return fail(
+        "The proposal refers to a stop that could not be identified on " + original.date + ".",
       );
+    if (target && request.locked.has(target.id))
+      return fail("The proposal would change the protected stop " + target.name + ".");
+    if (target && touched.has(target.id))
+      return fail("The proposal contains more than one edit for " + target.name + ".");
     const index = target ? activities.indexOf(target) : -1;
     if (target) touched.add(target.id);
     if (
@@ -333,7 +334,11 @@ export function applyRevisionEdits(
 
 export const costGoal =
   /^(?:find cheaper options|reduce (?:the )?costs?|spend less|make (?:it|the day|this day) cheaper)(?: (?:while )?(?:keeping|retaining|preserving) the (?:current|same) schedule)?$/i;
-export const coffeeGoal = /^add (?:a |an? extra )?coffee break$/i;
+export const coffeeGoal =
+  /^add (?:a |an? extra |another )?(?:(?:fancy |upscale |specialty )?coffee (?:bar|shop|break)|(?:fancy |upscale |specialty )?caf[eé])$/i;
+export const replaceCoffeeGoal = /^replace (?:the )?(?:existing |current )?coffee break$/i;
+export const specificCoffeeVenue =
+  /(?:coffee (?:bar|shop)|caf[eé]|(?:fancy|upscale|specialty) coffee break)$/i;
 
 // Take coffee at the preceding stop, reserving the transfer to the next visit.
 export function coffeeWindows(
@@ -389,28 +394,31 @@ export function coffeeEdit(
   windows: ReturnType<typeof coffeeWindows>,
   candidates: PlaceCandidate[],
   suggested: Edit[],
+  preferSpecialty = false,
 ) {
   if (day.activities.length >= 12)
     return fail("The schedule on " + day.date + " already has the maximum of 12 stops.");
   const cafes = candidates.filter((p) => isCoffeePlace(p) && availablePlace(day, p) && p.location);
   const preferred = suggested.find(
     (e) =>
-      e.target === null &&
-      (e.candidateId === "coffeeBreak" || cafes.some((p) => p.id === e.candidateId)),
+      (e.target === null && e.candidateId === "coffeeBreak") ||
+      cafes.some((p) => p.id === e.candidateId),
   );
   const edit = fitCoffee(day, windows, {
     target: null,
     candidateId: "coffeeBreak",
     startTime: preferred?.startTime ?? windows[0]?.start ?? "00:00",
     duration: preferred?.duration ?? 20,
-    description: "",
+    description: "Coffee break.",
     cost: null,
     costBasis: "person",
   });
-  let best: { edit: Edit; detour: number } | undefined;
-  for (const place of cafes.sort(
-    (a, b) => Number(b.id === preferred?.candidateId) - Number(a.id === preferred?.candidateId),
-  )) {
+  let best: { edit: Edit; detour: number; preference: number } | undefined;
+  for (const place of cafes) {
+    const preference = preferSpecialty
+      ? Number(place.id === preferred?.candidateId) * 2 +
+        Number(/\b(?:roastery|specialty|espresso)\b/i.test(place.name))
+      : 0;
     const visit = {
       ...coffeeBreak(edit),
       name: place.name,
@@ -456,8 +464,13 @@ export function coffeeEdit(
         haversine(prev.location, place.location!) +
         haversine(place.location!, next.location) -
         haversine(prev.location, next.location);
-      if ((!best || detour < best.detour) && !scheduleIssue(trip, { ...day, activities }))
-        best = { edit: { ...edit, candidateId: place.id, ...slot }, detour };
+      if (
+        (!best ||
+          preference > best.preference ||
+          (preference === best.preference && detour < best.detour)) &&
+        !scheduleIssue(trip, { ...day, activities })
+      )
+        best = { edit: { ...edit, candidateId: place.id, ...slot }, detour, preference };
     }
   }
   return best?.edit ?? edit;

@@ -50,6 +50,8 @@ import { basicPlan } from "./basic-planner";
 import { fitPlaceSchedule } from "./place-schedule";
 import {
   coffeeGoal,
+  replaceCoffeeGoal,
+  specificCoffeeVenue,
   coffeeWindows,
   coffeeEdit,
   isCoffeePlace,
@@ -782,7 +784,10 @@ export async function reviseTrip(
       !refinement &&
       [...requests.values()].every(
         (r) =>
-          !r.first && !r.walking && r.remaining.length === 1 && coffeeGoal.test(r.remaining[0]),
+          !r.first &&
+          !r.walking &&
+          r.remaining.length === 1 &&
+          (coffeeGoal.test(r.remaining[0]) || replaceCoffeeGoal.test(r.remaining[0])),
       );
     const searchCafes = coffeeOnly && !isDemo();
     const retrieved = searchCafes
@@ -808,10 +813,52 @@ export async function reviseTrip(
     const review: Record<string, DayReview> = Object.fromEntries(
       scope.map((id) => [id, { replacements: [] }]),
     );
+    const coffeeTargets = new Map<string, Activity>();
+    if (coffeeOnly)
+      for (const day of selected) {
+        const request = requests.get(day.id)!;
+        if (!replaceCoffeeGoal.test(request.remaining[0])) continue;
+        const stops = day.activities.filter(
+          (stop) =>
+            stop.category === "food" &&
+            (stop.description === "Coffee break." ||
+              /(?:coffee break|\bcoffee\b|\bcaf[eé](?!\p{L})|\bespresso\b)/iu.test(stop.name)),
+        );
+        if (stops.length !== 1)
+          return {
+            kind: "clarification",
+            message: stops.length
+              ? "Which coffee stop should be replaced on " + day.date + "?"
+              : "There is no coffee break to replace on " + day.date + ".",
+          };
+        const target = stops[0];
+        if (
+          request.locked.has(target.id) ||
+          request.keptPlaces.has(target.id) ||
+          request.keepPlaces
+        )
+          return {
+            kind: "no_change",
+            message:
+              target.name +
+              " is protected on " +
+              day.date +
+              ". Unlock it or remove the keep request before replacing it.",
+          };
+        coffeeTargets.set(day.id, target);
+      }
+    const coffeeDays = selected.map((day) => ({
+      ...day,
+      activities: day.activities.filter((a) => a.id !== coffeeTargets.get(day.id)?.id),
+    }));
     const coffeeSlots = Object.fromEntries(
       await Promise.all(
-        selected
-          .filter((day) => requests.get(day.id)!.remaining.some((c) => coffeeGoal.test(c)))
+        coffeeDays
+          .filter((day) =>
+            requests
+              .get(day.id)!
+              .remaining.some((c) => coffeeGoal.test(c) || replaceCoffeeGoal.test(c)),
+          )
           .map(async (day) => {
             const legs =
               isDemo() || process.env.GOOGLE_MAPS_SERVER_API_KEY
@@ -829,7 +876,7 @@ export async function reviseTrip(
 
     const lookupFailed = new Set<string>();
     if (searchCafes) {
-      for (const day of selected) {
+      for (const day of coffeeDays) {
         for (const slot of coffeeSlots[day.date]) {
           const index = day.activities.findIndex(
             (a) => clock(minutes(a.startTime) + a.duration) === slot.start,
@@ -895,9 +942,34 @@ export async function reviseTrip(
         const suggestions = output.days.find((p) => p.date === day.date)?.activities ?? [];
         let activities: ModelOutput["days"][number]["activities"] = [];
         try {
-          if (coffeeOnly)
-            activities = [coffeeEdit(trip, day, coffeeSlots[day.date], candidates, suggestions)];
-          else {
+          if (coffeeOnly) {
+            const target = coffeeTargets.get(day.id);
+            const clause = request.remaining[0];
+            const edit = coffeeEdit(
+              trip,
+              coffeeDays.find((d) => d.id === day.id)!,
+              coffeeSlots[day.date],
+              candidates.filter(
+                (place) =>
+                  !target ||
+                  (place.id !== target.placeId &&
+                    (!place.googlePlaceId || place.googlePlaceId !== target.googlePlaceId)),
+              ),
+              suggestions,
+              /fancy|upscale|specialty/i.test(clause),
+            );
+            if (edit.candidateId === "coffeeBreak" && (target || specificCoffeeVenue.test(clause)))
+              throw new RevisionConflict(
+                lookupFailed.has(day.id)
+                  ? "The cafe search was unavailable on " +
+                      day.date +
+                      ". Try again to find a different coffee stop."
+                  : "No different cafe fits the available times on " + day.date + ".",
+              );
+            activities = [
+              { ...edit, target: target ? "s" + (day.activities.indexOf(target) + 1) : null },
+            ];
+          } else {
             let choice = costEdit(trip, day, request, candidates, suggestions);
             if (
               !choice.edit &&
@@ -1016,7 +1088,7 @@ export async function reviseTrip(
           (a.name === "Coffee break" ||
             candidates.some((p) => p.id === a.placeId && isCoffeePlace(p))),
       );
-      if (request.remaining.some((c) => coffeeGoal.test(c))) {
+      if (request.remaining.some((c) => coffeeGoal.test(c) || replaceCoffeeGoal.test(c))) {
         if (!addedCoffee)
           throw new RevisionConflict(
             "The proposal did not add a coffee break on " + day.date + ".",

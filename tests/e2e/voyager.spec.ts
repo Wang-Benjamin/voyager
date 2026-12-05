@@ -573,9 +573,7 @@ test("quick suggestions fill the editable request and review uses the current da
   }
   expect(requests).toHaveLength(2);
 });
-test("coffee shortcut adds a named cafe and map stop, then undo restores the day", async ({
-  page,
-}) => {
+test("two coffee requests apply and undo removes only the second cafe", async ({ page }) => {
   const trip = makeDemoTrip(defaultTripInput())!;
   const cafe = trip.days[0].activities.shift()!;
   trip.days[0].activities[1].startTime = "15:00";
@@ -601,8 +599,54 @@ test("coffee shortcut adds a named cafe and map stop, then undo restores the day
       location: cafe.location,
     }),
   );
+  const firstDays = await days();
+  const firstCoffee = firstDays[0].activities.find(
+    (a: Itinerary["days"][number]["activities"][number]) => a.placeId === cafe.placeId,
+  );
+  const second = {
+    ...cafe,
+    id: "second-coffee",
+    placeId: "fixture-second-cafe",
+    name: "Specialty Coffee Bar",
+    startTime: "16:30",
+    duration: 20,
+  };
+  await page.route(
+    "**/api/planner/revise",
+    async (route) => {
+      const { itinerary, dayIds, feedback } = route.request().postDataJSON();
+      expect(feedback).toBe("add a fancy coffee bar");
+      expect(itinerary.days).toEqual(firstDays);
+      expect(itinerary.days[0].activities).toContainEqual(firstCoffee);
+      const activities = [...itinerary.days[0].activities, second].sort((a, b) =>
+        a.startTime.localeCompare(b.startTime),
+      );
+      await route.fulfill({
+        json: {
+          kind: "proposal",
+          proposal: {
+            ...itinerary,
+            days: [{ ...itinerary.days[0], activities }, ...itinerary.days.slice(1)],
+          },
+          dayIds,
+          baseRevision: itinerary.revision,
+          summary: "Coffee break at Specialty Coffee Bar at 16:30.",
+        },
+      });
+    },
+    { times: 1 },
+  );
+  await page
+    .getByLabel("What would you like to change?", { exact: true })
+    .fill("add a fancy coffee bar");
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  await expect(dialog).toContainText(second.name);
+  await dialog.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.locator(".timeline-item").filter({ hasText: second.name })).toBeVisible();
+  await expect(page.locator(".timeline-item").filter({ hasText: cafe.name })).toBeVisible();
   await page.getByRole("button", { name: "Undo LLM changes" }).click();
-  await expect.poll(days).toEqual(trip.days);
+  await expect.poll(days).toEqual(firstDays);
+  await expect(page.locator(".timeline-item").filter({ hasText: second.name })).toHaveCount(0);
 });
 test("reviews cheaper options from the shortcut or manual input, then applies and undoes the swap", async ({
   page,

@@ -710,6 +710,77 @@ describe("review and apply scoped changes", () => {
     if (result.kind !== "proposal") throw Error(result.message);
     expect(result.summary).toContain("location TBD");
   });
+  it("uses the latest applied day and adds a different cafe even when the model uses a candidate alias as the stop target", async () => {
+    const trip = fixture(),
+      day = trip.days[0];
+    const [stop] = day.activities;
+    const cafe = {
+      ...demoCandidates("Lisbon")!.candidates[0],
+      id: "first-cafe",
+      googlePlaceId: "google-first",
+      name: "First Coffee",
+      category: "food" as const,
+      location: stop.location,
+      hours: null,
+    };
+    const second = {
+      ...cafe,
+      id: "second-cafe",
+      googlePlaceId: "google-second",
+      name: "Second Coffee",
+      location: day.activities[2].location,
+    };
+    vi.mocked(places.nearbyCafes).mockResolvedValue([cafe]);
+    suggest([]);
+    const first = await reviseTrip(trip, [day.id], "Add coffee break");
+    if (first.kind !== "proposal") throw Error(first.message);
+    const applied = mergeProposal(trip, first.proposal, first.dayIds, first.baseRevision);
+    const existing = applied.days[0].activities.find((a) => a.placeId === cafe.id)!;
+    expect(existing.googlePlaceId).toBe(cafe.googlePlaceId);
+    const samePlace = { ...cafe, id: "duplicate-alias" };
+    vi.mocked(places.retrievePlaces).mockResolvedValue({
+      candidates: [samePlace, second],
+      timezone: "UTC",
+      center: stop.location!,
+    });
+    vi.mocked(places.nearbyCafes).mockResolvedValue([samePlace, second]);
+    suggest([change("p1", "10:15", "p1", 20)]);
+    const next = await reviseTrip(applied, [day.id], "add a fancy coffee bar");
+    if (next.kind !== "proposal") throw Error(next.message);
+    expect(next.proposal.days[0].activities).toContainEqual(existing);
+    expect(
+      next.proposal.days[0].activities.some(
+        (a) => a.placeId === second.id && a.googlePlaceId === second.googlePlaceId,
+      ),
+    ).toBe(true);
+    expect(next.proposal.days[0].activities).toHaveLength(applied.days[0].activities.length + 1);
+    const locked = structuredClone(applied);
+    locked.days[0].activities.find((a) => a.id === existing.id)!.keepPlaceAndTime = true;
+    expect(await reviseTrip(locked, [day.id], "Replace the existing coffee break")).toMatchObject({
+      kind: "no_change",
+      message: expect.stringContaining("protected"),
+    });
+    suggest([]);
+    const replacement = await reviseTrip(applied, [day.id], "Replace the existing coffee break");
+    if (replacement.kind !== "proposal") throw Error(replacement.message);
+    expect(replacement.proposal.days[0].activities.some((a) => a.id === existing.id)).toBe(false);
+    expect(replacement.proposal.days[0].activities).toHaveLength(applied.days[0].activities.length);
+    vi.mocked(places.nearbyCafes).mockResolvedValue([samePlace]);
+    suggest([]);
+    expect(await reviseTrip(applied, [day.id], "add a fancy coffee bar")).toMatchObject({
+      kind: "no_change",
+      message: expect.stringContaining("No different cafe fits"),
+    });
+    const committed = mergeProposal(applied, next.proposal, next.dayIds, next.baseRevision);
+    expect(
+      undoRevision(committed, {
+        tripId: trip.id,
+        days: [
+          { before: applied.days[0], applied: committed.days[0], confirmed: committed.days[0] },
+        ],
+      }).trip,
+    ).toEqual(applied);
+  });
   it("schedules a coffee break without moving existing stops or guessing a price", async () => {
     const trip = fixture(),
       day = trip.days[0];
