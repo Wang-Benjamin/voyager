@@ -7,6 +7,7 @@ import { activityCostLabel, durationLabel, moneyRange } from "@/lib/domain/itine
 import { type PlaceDetails } from "@/lib/server/google";
 import { api, ApiError, readableError } from "@/lib/client/api";
 import { Modal, Button, ErrorNotice, Spinner } from "./ui";
+import { PlacePhoto } from "./place-photo";
 
 export function ActivityDetails({
   activity,
@@ -64,6 +65,11 @@ export function ActivityDetails({
   return (
     <Modal title={activity.name} onClose={onClose}>
       <div className="activity-detail-body">
+        <PlacePhoto
+          placeId={activity.googlePlaceId ?? details?.placeId ?? null}
+          name={activity.name}
+          variant="hero"
+        />
         {activity.description ? <p>{activity.description}</p> : null}
         <div className="detail-facts">
           <span>

@@ -1,7 +1,7 @@
 "use client";
 import { googleReferences, needsPlaceRefresh } from "@/lib/domain/place-storage";
 import { undoRevision, type RevisionUndo } from "@/lib/domain/undo-revision";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { arrayMove } from "@dnd-kit/sortable";
@@ -47,6 +47,14 @@ import { useSession, useNotify } from "./providers";
 import { Button, AppSelect, Input, Modal, ErrorNotice, ConfirmDialog } from "./ui";
 import { Timeline } from "./timeline";
 import { MapPanel } from "./map-panel";
+import { PlacePhotosProvider } from "./place-photo";
+import {
+  dayCommutes,
+  setTransferMode,
+  commuteSignature,
+  type TransportMode,
+} from "@/lib/domain/commute";
+import { fitCommuteSchedule, rescheduleCommutes } from "@/lib/domain/commute-schedule";
 const AuthDialog = dynamic(() => import("./auth-dialog").then((module) => module.AuthDialog), {
   loading: () => null,
 });
@@ -71,6 +79,7 @@ type Proposal = Extract<RevisionResult, { kind: "proposal" }> & {
   previewBase?: Itinerary;
   requirements?: string[];
   manual?: boolean;
+  timing?: boolean;
   scheduleIssues?: Warning[];
 };
 type Pending = { itinerary: Itinerary; expectedRevision: number; mutationId: string };
@@ -116,7 +125,7 @@ export function TripWorkspace({
   const [shareOpen, setShareOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [newTitle, setNewTitle] = useState(initial.title);
-  const [route, setRoute] = useState<RouteResult | null>(null);
+  const [route, setRoute] = useState<(RouteResult & { signature: string }) | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [remote, setRemote] = useState<Plan | null>(null);
   const [conflictOpen, setConflictOpen] = useState(false);
@@ -128,9 +137,33 @@ export function TripWorkspace({
   const editable = !readOnly && (!plan || role === "owner" || role === "editor");
   const locked = busy || revising || Boolean(pending);
   const day = trip.days[Math.min(dayIndex, trip.days.length - 1)];
+  const estimates = useMemo(
+    () => dayCommutes(day, trip.input.transport),
+    [day, trip.input.transport],
+  );
+  const routeSignature = commuteSignature(
+    day.activities,
+    estimates.map((leg) => leg.mode),
+  );
+  const currentRoute = route?.signature === routeSignature ? route : null;
+  const commutes = estimates.map((estimate) => {
+    const leg =
+      currentRoute?.status === "live"
+        ? currentRoute.legs.find(
+            (leg) => leg.fromId === estimate.fromId && leg.toId === estimate.toId,
+          )
+        : undefined;
+    return leg
+      ? { ...estimate, minutes: leg.minutes, meters: leg.meters, source: "google" as const }
+      : estimate;
+  });
   const cost = totals(trip);
-  const issues = warnings(trip, route?.legs);
-  const routeChanged = useCallback((value: RouteResult | null) => setRoute(value), []);
+  const issues = warnings(trip, currentRoute?.legs, true);
+  const routeChanged = useCallback(
+    (value: RouteResult | null, signature: string) =>
+      setRoute(value ? { ...value, signature } : null),
+    [],
+  );
   const planId = plan?.id;
   useEffect(() => {
     document.title = `${trip.title} · Voyager`;
@@ -572,14 +605,28 @@ export function TripWorkspace({
               activities: reflowDay(
                 arrayMove(item.activities, from, to),
                 item.activities[0]?.startTime,
-                route?.legs,
-                trip.input.transport,
+                currentRoute?.legs,
+                item.transport ?? trip.input.transport,
+                item.transferModes,
               ),
             }
           : item,
       ),
     };
-    const scheduleIssues = reorderWarnings(trip, next, day.id, route?.legs);
+    const nextCommutes = dayCommutes(
+      next.days.find((item) => item.id === day.id)!,
+      trip.input.transport,
+    );
+    const scheduleIssues = reorderWarnings(
+      trip,
+      next,
+      day.id,
+      nextCommutes.flatMap((leg) =>
+        leg.minutes !== null && leg.meters !== null
+          ? [{ ...leg, minutes: leg.minutes, meters: leg.meters }]
+          : [],
+      ),
+    );
     if (!scheduleIssues.length) {
       void commit(next).catch((error) => setError(readableError(error)));
       return;
@@ -590,11 +637,80 @@ export function TripWorkspace({
       dayIds: [day.id],
       baseRevision: trip.revision,
       summary:
-        "This order has a scheduling conflict. Check the affected visits before applying it. Travel gaps use available route times, with at least 20 minutes between stops.",
+        "This order has a scheduling conflict. Check the affected visits before applying it. Travel gaps include a 5-minute buffer, with at least 20 minutes reserved between stops.",
       manual: true,
       scheduleIssues,
     });
     setProposalError("");
+  }
+  function changeTransport(fromId: string, toId: string, mode: TransportMode) {
+    if (!editable || locked) return;
+    try {
+      const index = day.activities.findIndex(
+        (activity, index) => activity.id === fromId && day.activities[index + 1]?.id === toId,
+      );
+      if (index < 0) return;
+      const selected = setTransferMode(day, fromId, toId, mode);
+      const updated = rescheduleCommutes(
+        selected,
+        dayCommutes(selected, trip.input.transport),
+        index,
+      );
+      void commit(
+        { ...trip, days: trip.days.map((item) => (item.id === day.id ? updated : item)) },
+        () => notify("Transport and following visit times updated."),
+      ).catch((error) => setError(readableError(error)));
+    } catch (error) {
+      setError(readableError(error));
+    }
+  }
+  function changeDayTransport(mode: TransportMode) {
+    if (!editable || locked) return;
+    try {
+      const selected = { ...day, transport: mode, transferModes: [] };
+      const updated = rescheduleCommutes(selected, dayCommutes(selected, trip.input.transport));
+      void commit(
+        { ...trip, days: trip.days.map((item) => (item.id === day.id ? updated : item)) },
+        () => notify("Transport and following visit times updated."),
+      ).catch((error) => setError(readableError(error)));
+    } catch (error) {
+      setError(readableError(error));
+    }
+  }
+  function reviewTravelTimes() {
+    if (!editable || locked || day.activities.length < 2) return;
+    try {
+      const updated = fitCommuteSchedule(day, commutes);
+      if (
+        updated.activities.every(
+          (activity, index) => activity.startTime === day.activities[index].startTime,
+        )
+      ) {
+        notify("Your current times already allow for these transfers.");
+        return;
+      }
+      const next = {
+        ...trip,
+        days: trip.days.map((item) => (item.id === day.id ? updated : item)),
+      };
+      setProposal({
+        kind: "proposal",
+        proposal: next,
+        dayIds: [day.id],
+        baseRevision: trip.revision,
+        summary:
+          "Review the later start times needed for your selected transport and a 5-minute buffer per transfer. Visits and locked times are kept.",
+        manual: true,
+        timing: true,
+        scheduleIssues: warnings(next, currentRoute?.legs, true).filter(
+          (issue) =>
+            issue.dayId === day.id && ["closed", "hours", "overlap", "travel"].includes(issue.code),
+        ),
+      });
+      setProposalError("");
+    } catch (error) {
+      setError(readableError(error));
+    }
   }
   async function saveActivity(activity: Activity, targetDay: string) {
     if (
@@ -650,7 +766,7 @@ export function TripWorkspace({
     setConflictOpen(false);
   }
 
-  return (
+  const content = (
     <div className="page trip-page">
       <header className="trip-heading">
         <div>
@@ -824,7 +940,9 @@ export function TripWorkspace({
           editable={editable}
           busy={locked}
           selectedId={detail?.id ?? null}
-          routes={route?.legs ?? []}
+          commutes={commutes}
+          onTransportChange={changeTransport}
+          onReviewTravelTimes={reviewTravelTimes}
           onSelect={setDetail}
           onEdit={(activity) => setEditor({ activity, dayId: day.id })}
           onAdd={() => setEditor({ dayId: day.id })}
@@ -850,6 +968,10 @@ export function TripWorkspace({
         <MapPanel
           activities={day.activities}
           initialMode={trip.input.transport}
+          commutes={estimates}
+          editable={editable}
+          busy={locked}
+          onTransportChange={changeDayTransport}
           selectedId={detail?.id ?? null}
           onSelect={setDetail}
           onRoute={routeChanged}
@@ -987,6 +1109,7 @@ export function TripWorkspace({
       ) : null}
       {detail ? (
         <ActivityDetails
+          key={detail.id}
           activity={detail}
           trip={trip}
           onClose={() => setDetail(null)}
@@ -1039,6 +1162,7 @@ export function TripWorkspace({
           summary={proposal.summary}
           review={proposal.review}
           manual={proposal.manual}
+          timing={proposal.timing}
           scheduleIssues={proposal.scheduleIssues}
           error={proposalError}
           onClose={() => setProposal(null)}
@@ -1117,5 +1241,13 @@ export function TripWorkspace({
         </Modal>
       ) : null}
     </div>
+  );
+  return (
+    <PlacePhotosProvider
+      key={`${trip.id}:${session.profile?.uid ?? "guest"}`}
+      enabled={session.mode === "connected" && !session.loading}
+    >
+      {content}
+    </PlacePhotosProvider>
   );
 }

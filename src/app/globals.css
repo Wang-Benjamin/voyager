@@ -1467,6 +1467,79 @@ input[type="checkbox"] {
   display: flex;
   gap: 0;
 }
+.timeline-heading-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.commute-row {
+  grid-column: 3 / -1;
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid #d9e9e7;
+  border-radius: 10px;
+  background: #f5faf9;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.commute-heading,
+.commute-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.commute-heading {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.commute-destination {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--primary);
+}
+.commute-destination > svg {
+  flex-shrink: 0;
+}
+.commute-destination > span,
+.commute-warning > span {
+  overflow-wrap: anywhere;
+}
+.commute-row .select-trigger {
+  min-width: 128px;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.commute-buffer,
+.commute-note {
+  color: var(--muted);
+}
+.commute-note,
+.commute-warning {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.commute-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: #8b4c12;
+}
+.commute-warning > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.road-route-actions {
+  padding: 0 18px 12px;
+}
+.road-route-actions .map-footnote {
+  padding: 8px 0 0;
+}
 .activity-controls .icon-button {
   width: 32px;
   height: 32px;
@@ -1493,6 +1566,84 @@ input[type="checkbox"] {
 }
 .activity-name:hover {
   color: var(--primary);
+}
+.activity-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px;
+  align-items: start;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.place-photo {
+  margin: 0;
+  min-width: 0;
+}
+.place-photo-frame {
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #edf3f1;
+}
+.place-photo-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.place-photo-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 100%;
+  min-height: 84px;
+  padding: 10px;
+  color: #526565;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.place-photo-placeholder.is-loading {
+  background: linear-gradient(110deg, #edf3f1, #e3edeb, #edf3f1);
+}
+.place-photo-thumbnail .place-photo-placeholder {
+  gap: 3px;
+  padding: 4px;
+}
+.place-photo-thumbnail .place-photo-placeholder svg {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+.place-photo-placeholder button {
+  border: 0;
+  padding: 2px;
+  background: transparent;
+  color: var(--primary);
+  text-decoration: underline;
+  font: inherit;
+}
+.place-photo-attribution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.place-photo-attribution a {
+  color: inherit;
+  text-decoration: underline;
+}
+.place-photo-hero {
+  margin-bottom: 20px;
+}
+.place-photo-hero .place-photo-frame {
+  aspect-ratio: 16 / 9;
+  max-height: 320px;
 }
 .activity-description {
   overflow-wrap: anywhere;
@@ -2657,6 +2808,26 @@ input[type="checkbox"] {
   }
 }
 @media (max-width: 520px) {
+  .commute-row {
+    padding: 10px;
+  }
+  .commute-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .commute-row .select-trigger {
+    width: 100%;
+    min-width: 0;
+  }
+  .activity-summary {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .place-photo-thumbnail {
+    grid-row: 1;
+    width: 100%;
+    max-width: 240px;
+  }
   .preview-map .marker-label {
     display: none;
   }

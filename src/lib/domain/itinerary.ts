@@ -8,7 +8,9 @@ import {
   type RouteLeg,
   type TripInput,
   type Warning,
+  type TripDay,
 } from "./schema";
+import { estimateCommute, transferModeFor, COMMUTE_HEURISTICS } from "./commute";
 
 export function minorDigits(currency: string) {
   return (
@@ -119,7 +121,11 @@ export function totals(trip: Itinerary) {
     budget,
   };
 }
-export function warnings(trip: Itinerary, routes: RouteLeg[] = []): Warning[] {
+export function warnings(
+  trip: Itinerary,
+  routes: RouteLeg[] = [],
+  includeEstimates = false,
+): Warning[] {
   const result: Warning[] = [];
   const costs = totals(trip);
   if (costs.total > costs.budget)
@@ -159,6 +165,15 @@ export function warnings(trip: Itinerary, routes: RouteLeg[] = []): Warning[] {
         });
       if (next) {
         const leg = routes.find((route) => route.fromId === activity.id && route.toId === next.id);
+        const estimate = estimateCommute(
+          activity,
+          next,
+          transferModeFor(day, activity.id, next.id, trip.input.transport),
+        );
+        const useEstimates =
+          includeEstimates || Boolean(day.transferModes?.length || day.transport);
+        const travel = leg?.minutes ?? (useEstimates ? estimate.minutes : null);
+        const buffer = useEstimates ? estimate.bufferMinutes : 0;
         if (end > minutes(next.startTime))
           result.push({
             code: "overlap",
@@ -166,12 +181,12 @@ export function warnings(trip: Itinerary, routes: RouteLeg[] = []): Warning[] {
             activityId: activity.id,
             message: `${activity.name} overlaps with ${next.name}.`,
           });
-        else if (leg && end + leg.minutes > minutes(next.startTime))
+        else if (travel !== null && end + travel + buffer > minutes(next.startTime))
           result.push({
             code: "travel",
             dayId: day.id,
             activityId: activity.id,
-            message: `Allow about ${leg.minutes} minutes to reach ${next.name}.`,
+            message: `Allow about ${travel} minutes to reach ${next.name}${buffer ? `, plus a ${buffer}-minute buffer` : ""}.`,
           });
       }
       if (activity.hours) {
@@ -204,6 +219,7 @@ export function reflowDay(
   start = activities[0]?.startTime ?? "09:00",
   routes: RouteLeg[] = [],
   transport?: TripInput["transport"],
+  transferModes?: TripDay["transferModes"],
 ): Activity[] {
   let cursor = minutes(start);
   return activities.map((activity, index) => {
@@ -211,20 +227,16 @@ export function reflowDay(
     const next = activities[index + 1];
     const leg =
       next && routes.find((route) => route.fromId === activity.id && route.toId === next.id);
-    let travel = leg?.minutes ?? 0;
-    if (!leg && transport && activity.location && next?.location) {
-      const a = activity.location;
-      const b = next.location;
-      const rad = Math.PI / 180;
-      const arc =
-        Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 +
-        Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lng - a.lng) * rad) / 2) ** 2;
-      const meters = 6371000 * 2 * Math.atan2(Math.sqrt(arc), Math.sqrt(Math.max(0, 1 - arc)));
-      travel = Math.ceil(
-        (meters * 1.3) / { walk: 75, bicycle: 200, drive: 500, transit: 300 }[transport],
-      );
-    }
-    cursor += activity.duration + Math.max(20, travel);
+    const estimate =
+      next && transport
+        ? estimateCommute(
+            activity,
+            next,
+            transferModeFor({ activities, transferModes }, activity.id, next.id, transport),
+          )
+        : null;
+    const travel = leg?.minutes ?? estimate?.minutes ?? 0;
+    cursor += activity.duration + Math.max(20, travel + COMMUTE_HEURISTICS.bufferMinutes);
     return changed;
   });
 }

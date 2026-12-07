@@ -25,7 +25,18 @@ function Geometry({ activities, route }: { activities: Activity[]; route: RouteR
       map,
       strokeColor: "#137D87",
       strokeWeight: 4,
-      strokeOpacity: 0.9,
+      strokeOpacity: route.status === "illustrative" ? 0 : 0.9,
+      ...(route.status === "illustrative"
+        ? {
+            icons: [
+              {
+                icon: { path: "M 0,-1 0,1", strokeOpacity: 0.9, scale: 2 },
+                offset: "0",
+                repeat: "12px",
+              },
+            ],
+          }
+        : {}),
     });
     return () => line.setMap(null);
   }, [map, route]);

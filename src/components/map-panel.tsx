@@ -4,9 +4,11 @@ import dynamic from "next/dynamic";
 import { MapPin, Plus, Minus, LocateFixed, Footprints, Clock3 } from "lucide-react";
 import { type Activity, type RouteResult, type TripInput } from "@/lib/domain/schema";
 import { durationLabel } from "@/lib/domain/itinerary";
-import { api, readableError } from "@/lib/client/api";
+import { readableError } from "@/lib/client/api";
 import { useSession } from "./providers";
-import { AppSelect, Spinner } from "./ui";
+import { AppSelect, Spinner, Button } from "./ui";
+import { commuteSignature, type CommuteEstimate, type TransportMode } from "@/lib/domain/commute";
+import { calculateCommuteRoute } from "@/lib/client/commute-routes";
 
 const ConnectedMap = dynamic(
   () => import("./connected-map").then((module) => module.ConnectedMap),
@@ -88,7 +90,7 @@ function PreviewMap({
           />
           <path d="M-10 30L110 55M25 -5L70 110" stroke="#F3DEB6" strokeWidth="0.8" fill="none" />
           <path d="M72 15Q85 5 90 20T88 38L75 35Z" fill="#D4E5CF" />
-          {points.length > 1 && route?.status === "illustrative" ? (
+          {points.length > 1 && route?.status === "illustrative" && route.path.length > 1 ? (
             <polyline
               points={points.map((point) => `${point.x},${point.y}`).join(" ")}
               stroke="#137D87"
@@ -145,73 +147,90 @@ function PreviewMap({
 export function MapPanel({
   activities,
   initialMode,
+  commutes,
+  editable,
+  busy,
+  onTransportChange,
   selectedId,
   onSelect,
   onRoute,
 }: {
   activities: Activity[];
   initialMode: TripInput["transport"];
+  commutes: CommuteEstimate[];
+  editable: boolean;
+  busy: boolean;
+  onTransportChange: (mode: TransportMode) => void;
   selectedId: string | null;
   onSelect: (activity: Activity) => void;
-  onRoute: (route: RouteResult | null) => void;
+  onRoute: (route: RouteResult | null, signature: string) => void;
 }) {
   const session = useSession();
-  const [mode, setMode] = useState(initialMode);
-  const [route, setRoute] = useState<RouteResult | null>(null);
+  const mode = commutes.every((leg) => leg.mode === commutes[0]?.mode)
+    ? (commutes[0]?.mode ?? initialMode)
+    : "mixed";
+  const [road, setRoad] = useState<{ signature: string; result: RouteResult } | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [retry, setRetry] = useState(0);
+  const request = useRef<AbortController | null>(null);
   const displayedRoutes = useRef(new Map<string, RouteResult>());
-  const signature = JSON.stringify({
-    activities: activities.map((activity) => ({ id: activity.id, location: activity.location })),
-    mode,
-  });
+  const signature = commuteSignature(
+    activities,
+    commutes.map((leg) => leg.mode),
+  );
+  const latestSignature = useRef(signature);
+  latestSignature.current = signature;
+  const complete = commutes.every((leg) => leg.minutes !== null && leg.meters !== null);
+  const localRoute = useMemo<RouteResult>(
+    () => ({
+      path:
+        activities.length > 1 && activities.every((activity) => activity.location)
+          ? activities.map((activity) => activity.location!)
+          : [],
+      legs: commutes.flatMap((leg) =>
+        leg.minutes !== null && leg.meters !== null
+          ? [{ fromId: leg.fromId, toId: leg.toId, minutes: leg.minutes, meters: leg.meters }]
+          : [],
+      ),
+      status: "illustrative",
+      message: "Illustrative route · travel times are rough estimates",
+    }),
+    [activities, commutes],
+  );
+  const route =
+    road?.signature === signature
+      ? road.result
+      : (displayedRoutes.current.get(signature) ?? localRoute);
   useEffect(() => {
-    const displayed = displayedRoutes.current.get(signature);
-    if (displayed) {
-      setRoute(displayed);
-      onRoute(displayed);
-      setError("");
-      setLoading(false);
-      return;
-    }
-    const controller = new AbortController();
-    let active = true;
-    setRoute(null);
+    onRoute(route, signature);
+  }, [route, signature, onRoute]);
+  useEffect(() => {
     setError("");
+    setLoading(false);
+    return () => request.current?.abort();
+  }, [signature]);
+  async function queryRoadRoute() {
+    if (request.current && !request.current.signal.aborted) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const requestedSignature = signature;
     setLoading(true);
-    onRoute(null);
-    const timer = setTimeout(() => {
-      void api<RouteResult>("routes", {
-        method: "POST",
-        body: JSON.parse(signature),
-        signal: controller.signal,
-        timeout: 45000,
-      })
-        .then((value) => {
-          if (active) {
-            if (value.status !== "unavailable") {
-              if (displayedRoutes.current.size >= 20)
-                displayedRoutes.current.delete(displayedRoutes.current.keys().next().value!);
-              displayedRoutes.current.set(signature, value);
-            }
-            setRoute(value);
-            onRoute(value);
-          }
-        })
-        .catch((error) => {
-          if (active) setError(readableError(error));
-        })
-        .finally(() => {
-          if (active) setLoading(false);
-        });
-    }, 250);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [signature, retry, onRoute]);
+    setError("");
+    try {
+      const result = await calculateCommuteRoute(activities, commutes, controller.signal);
+      if (controller.signal.aborted || latestSignature.current !== requestedSignature) return;
+      if (displayedRoutes.current.size >= 20)
+        displayedRoutes.current.delete(displayedRoutes.current.keys().next().value!);
+      displayedRoutes.current.set(requestedSignature, result);
+      setRoad({ signature: requestedSignature, result });
+    } catch (error) {
+      if (!controller.signal.aborted && latestSignature.current === requestedSignature)
+        setError(readableError(error));
+    } finally {
+      if (request.current === controller) request.current = null;
+      if (latestSignature.current === requestedSignature) setLoading(false);
+    }
+  }
   return (
     <aside className="map-panel">
       <header className="map-heading">
@@ -221,9 +240,13 @@ export function MapPanel({
         </span>
         <AppSelect
           value={mode}
-          onChange={(value) => setMode(value as TripInput["transport"])}
+          onChange={(value) => {
+            if (value !== "mixed") onTransportChange(value as TransportMode);
+          }}
           label="Map travel mode"
+          disabled={!editable || busy || !commutes.length}
           options={[
+            ...(mode === "mixed" ? [{ value: "mixed", label: "Mixed transport" }] : []),
             { value: "walk", label: "Walk" },
             { value: "transit", label: "Transit" },
             { value: "drive", label: "Drive" },
@@ -231,6 +254,10 @@ export function MapPanel({
           ]}
         />
       </header>
+      <p className="map-footnote">
+        The selector applies to all transfers today. You can also choose each transfer separately;
+        changing transport recalculates following visit times.
+      </p>
       {session.mode === "connected" ? (
         <ConnectedMap
           activities={activities}
@@ -255,38 +282,57 @@ export function MapPanel({
         ) : error ? (
           <span className="route-error">
             {error}
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => setRetry((value) => value + 1)}
-            >
+            <button type="button" className="text-button" onClick={() => void queryRoadRoute()}>
               Retry route
             </button>
           </span>
-        ) : route?.legs.length ? (
+        ) : route.legs.length ? (
           <>
             <span>
               <Footprints size={16} />
               {(route.legs.reduce((sum, leg) => sum + leg.meters, 0) / 1000).toFixed(1)} km
+              {!complete ? " known" : ""}
             </span>
             <span>
               <Clock3 size={16} />
               {durationLabel(route.legs.reduce((sum, leg) => sum + leg.minutes, 0))} travel
+              {!complete ? " known" : ""}
             </span>
           </>
         ) : (
-          <span>{route?.message ?? "Your stops will appear here."}</span>
+          <span>
+            {activities.length < 2
+              ? "Add another stop to estimate travel."
+              : "Travel estimates unavailable without verified coordinates."}
+          </span>
         )}
       </div>
-      {route?.message && route.legs.length ? <p className="map-footnote">{route.message}</p> : null}
-      {session.mode === "connected" ? (
+      {route.status === "illustrative" && route.legs.length ? (
+        <p className="map-footnote">{route.message}</p>
+      ) : null}
+      {commutes.length ? (
         <p className="map-footnote">
-          {activities.some((activity) =>
-            activity.sources.some((source) => source.provider === "geoapify"),
-          )
-            ? "Place data: Geoapify / OpenStreetMap (Google temporarily unavailable). Routes: Google Maps."
-            : "Places and routes: Google Maps."}
+          Travel totals exclude the extra 5-minute buffer per transfer.
+          {!complete ? " Some transfers have no estimate." : ""}
         </p>
+      ) : null}
+      {session.mode === "connected" ? (
+        <div className="road-route-actions">
+          <Button
+            variant="secondary"
+            className="small-button"
+            busy={loading}
+            disabled={!complete || !commutes.length}
+            onClick={() => void queryRoadRoute()}
+          >
+            Calculate road route
+          </Button>
+          <p className="map-footnote">
+            {route.status === "live"
+              ? "Google route estimate. Driving excludes live traffic; transit is not matched to your planned departure time."
+              : "Dashed lines connect stops; travel times use local estimates. Query Google only when needed."}
+          </p>
+        </div>
       ) : null}
     </aside>
   );

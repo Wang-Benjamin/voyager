@@ -7,8 +7,11 @@ import { dateAfter, localToday } from "../../src/lib/domain/planning";
 import { type Itinerary, type Plan } from "../../src/lib/domain/schema";
 
 const unique = () => `Traveler_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
+let fixtureRegistrationClient = 0;
 async function register(context: BrowserContext, username = unique()) {
   const response = await context.request.post("/api/auth", {
+    // API fixtures represent separate clients; leave browser auth on its real quota bucket.
+    headers: { "X-Forwarded-For": `192.0.2.${++fixtureRegistrationClient}` },
     data: { username, email: `${username}@example.test`, password: "Disposable-test-12345" },
   });
   expect(response.ok()).toBeTruthy();
@@ -588,7 +591,11 @@ test("two coffee requests apply and undo removes only the second cafe", async ({
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText(cafe.name);
   await dialog.getByRole("button", { name: "Apply changes" }).click();
-  await expect(page.locator(".timeline-item").filter({ hasText: cafe.name })).toBeVisible();
+  await expect(
+    page
+      .locator(".timeline-item")
+      .filter({ has: page.getByRole("button", { name: cafe.name, exact: true }) }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: new RegExp("Stop .*" + cafe.name) })).toBeVisible();
   const days = () =>
     page.evaluate(() => JSON.parse(sessionStorage.getItem("voyager:draft:v1")!).days);
@@ -642,11 +649,23 @@ test("two coffee requests apply and undo removes only the second cafe", async ({
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await expect(dialog).toContainText(second.name);
   await dialog.getByRole("button", { name: "Apply changes" }).click();
-  await expect(page.locator(".timeline-item").filter({ hasText: second.name })).toBeVisible();
-  await expect(page.locator(".timeline-item").filter({ hasText: cafe.name })).toBeVisible();
+  await expect(
+    page
+      .locator(".timeline-item")
+      .filter({ has: page.getByRole("button", { name: second.name, exact: true }) }),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator(".timeline-item")
+      .filter({ has: page.getByRole("button", { name: cafe.name, exact: true }) }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Undo LLM changes" }).click();
   await expect.poll(days).toEqual(firstDays);
-  await expect(page.locator(".timeline-item").filter({ hasText: second.name })).toHaveCount(0);
+  await expect(
+    page
+      .locator(".timeline-item")
+      .filter({ has: page.getByRole("button", { name: second.name, exact: true }) }),
+  ).toHaveCount(0);
 });
 test("reviews cheaper options from the shortcut or manual input, then applies and undoes the swap", async ({
   page,
@@ -1381,7 +1400,7 @@ test("keyboard controls and dialog focus restore correctly", async ({ page }) =>
   await expect(mode).toContainText("Transit");
   await expect(mode).toBeFocused();
 });
-test("valid reorders apply immediately without place or AI lookups, and reuse displayed routes", async ({
+test("valid reorders apply immediately and estimate travel without route, place or AI lookups", async ({
   page,
 }) => {
   await page.clock.install();
@@ -1394,39 +1413,31 @@ test("valid reorders apply immediately without place or AI lookups, and reuse di
   });
   await sample(page);
   await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
-  expect(routeOrders).toHaveLength(1);
-  const originalOrder = routeOrders[0];
-  const movedOrder = [originalOrder[1], originalOrder[0], ...originalOrder.slice(2)];
+  expect(routeOrders).toHaveLength(0);
   const lookups: string[] = [];
   page.on("request", (request) => {
     if (/\/api\/(places\/|planner\/)/.test(request.url())) lookups.push(request.url());
   });
   await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
-  const movedRoute = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === "/api/routes" &&
-      response.request().postDataJSON().activities[0].id === movedOrder[0],
-  );
   await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Jerónimos Monastery",
   );
   await expect(page.locator(".timeline-item .activity-time").first()).toHaveText("09:00");
-  // Finish the changed order's debounced request before testing the cached return.
+  // Sorting uses local transfer estimates without a debounced provider request.
   await page.clock.runFor(500);
-  expect((await movedRoute).ok()).toBe(true);
   await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
-  expect(routeOrders).toEqual([originalOrder, movedOrder]);
+  expect(routeOrders).toEqual([]);
   await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
   await page.getByRole("menuitem", { name: "Move up", exact: true }).click();
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Pastéis de Belém",
   );
-  // A cache miss would dispatch another request after the 250 ms debounce.
+  // Returning to the original order also stays local.
   await page.clock.runFor(500);
   await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
-  expect(routeOrders).toEqual([originalOrder, movedOrder]);
+  expect(routeOrders).toEqual([]);
   expect(lookups).toEqual([]);
 });
 test("reorders warn only about scheduling conflicts and preserve the current order on cancel", async ({

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { pruneTransferModes } from "./commute";
 
 export const currencies = [
   "USD",
@@ -140,8 +141,22 @@ export const daySchema = z
     date: dateSchema,
     title: z.string().max(120),
     activities: z.array(activitySchema).max(12),
+    transport: z.enum(transportModes).optional(),
+    transferModes: z
+      .array(
+        z
+          .object({
+            fromId: z.string().min(1).max(100),
+            toId: z.string().min(1).max(100),
+            mode: z.enum(transportModes),
+          })
+          .strict(),
+      )
+      .max(11)
+      .optional(),
   })
-  .strict();
+  .strict()
+  .transform((day) => pruneTransferModes(day));
 export const itinerarySchema = z
   .object({
     id: z.string().min(1).max(100),

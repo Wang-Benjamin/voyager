@@ -8,6 +8,7 @@ import { GET, POST, PATCH, DELETE } from "@/app/api/[...path]/route";
 import { defaultTripInput, makeDemoTrip } from "@/lib/domain/demo";
 import { type Plan } from "@/lib/domain/schema";
 import { toItinerary } from "@/lib/domain/itinerary";
+import { sessionCookie } from "@/lib/server/session";
 
 let directory: string;
 let owner = "";
@@ -56,6 +57,58 @@ afterAll(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 describe("authenticated plan boundaries", () => {
+  it("keeps photo responses private, validates exact inputs, and rejects another origin", async () => {
+    const response = await request("places/photo", "POST", { placeId: "ChIJ_demo" }, owner);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ photo: null });
+    expect(response.headers.get("Cache-Control")).toBe("no-store, private");
+    for (const payload of [
+      {},
+      { placeId: "" },
+      { placeId: "a/b" },
+      { placeId: "a".repeat(301) },
+      { placeId: "ChIJ_demo", photoName: "places/other/photos/injected" },
+      { placeId: "ChIJ_demo", url: "https://attacker.test/photo" },
+    ]) {
+      const rejected = await request("places/photo", "POST", payload, owner);
+      expect(rejected.status).toBe(400);
+      expect((await rejected.json()).error.code).toBe("VALIDATION");
+    }
+    const crossOrigin = await request(
+      "places/photo",
+      "POST",
+      { placeId: "ChIJ_demo" },
+      owner,
+      "https://attacker.test",
+    );
+    expect(crossOrigin.status).toBe(403);
+    expect((await crossOrigin.json()).error.code).toBe("ORIGIN");
+  });
+
+  it("bounds photo requests per signed session user without sharing a user's rate allowance", async () => {
+    const previousPhotoLimit = process.env.GOOGLE_PLACES_PHOTO_MINUTE_LIMIT;
+    process.env.GOOGLE_PLACES_PHOTO_MINUTE_LIMIT = "1";
+    try {
+      const firstCookie = sessionCookie(`photo_${randomUUID()}`, true).split(";")[0];
+      const secondCookie = sessionCookie(`photo_${randomUUID()}`, true).split(";")[0];
+      expect(
+        (await request("places/photo", "POST", { placeId: "ChIJ_demo" }, firstCookie)).status,
+      ).toBe(200);
+      const limited = await request("places/photo", "POST", { placeId: "ChIJ_demo" }, firstCookie);
+      expect(limited.status).toBe(429);
+      expect((await limited.json()).error).toMatchObject({
+        code: "QUOTA_REACHED",
+        retryable: true,
+      });
+      expect(
+        (await request("places/photo", "POST", { placeId: "ChIJ_demo" }, secondCookie)).status,
+      ).toBe(200);
+    } finally {
+      if (previousPhotoLimit === undefined) delete process.env.GOOGLE_PLACES_PHOTO_MINUTE_LIMIT;
+      else process.env.GOOGLE_PLACES_PHOTO_MINUTE_LIMIT = previousPhotoLimit;
+    }
+  });
+
   it("rejects past generation dates and supports real progress events", async () => {
     expect(
       (

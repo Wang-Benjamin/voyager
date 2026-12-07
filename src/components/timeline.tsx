@@ -36,9 +36,12 @@ import {
   Footprints,
   LockKeyhole,
 } from "lucide-react";
-import { type Activity, type Itinerary, type RouteLeg, type TripDay } from "@/lib/domain/schema";
+import { type Activity, type Itinerary, type TripDay } from "@/lib/domain/schema";
+import { type CommuteEstimate, type TransportMode } from "@/lib/domain/commute";
 import { activityCostLabel, durationLabel, localDate } from "@/lib/domain/itinerary";
 import { Button } from "./ui";
+import { PlacePhoto } from "./place-photo";
+import { CommuteRow } from "./commute-row";
 
 const categoryIcons = {
   food: Utensils,
@@ -65,7 +68,9 @@ type Props = {
   editable: boolean;
   busy: boolean;
   selectedId: string | null;
-  routes: RouteLeg[];
+  commutes: CommuteEstimate[];
+  onTransportChange: (fromId: string, toId: string, mode: TransportMode) => void;
+  onReviewTravelTimes: () => void;
   onSelect: (activity: Activity) => void;
   onEdit: (activity: Activity) => void;
   onAdd: () => void;
@@ -169,34 +174,56 @@ function ActivityRow({ activity, index, ...props }: Props & { activity: Activity
             </div>
           ) : null}
         </div>
-        <button className="activity-name" type="button" onClick={() => props.onSelect(activity)}>
-          {activity.name}
-        </button>
-        {activity.description ? (
-          <p className="activity-description">{activity.description}</p>
-        ) : null}
-        <div className="activity-metadata">
-          {activity.keepPlaceAndTime && (
-            <span>
-              <LockKeyhole size={14} />
-              Place and time locked
-            </span>
-          )}
-          <span>
-            <Clock3 size={14} />
-            {durationLabel(activity.duration)} planned
-          </span>
-          <span>
-            {activityCostLabel(activity, props.trip.input.travelers, props.trip.input.currency)}
-          </span>
-          {!activity.location ? (
-            <span className="location-unverified">
-              <MapPin size={13} />
-              Verify location
-            </span>
-          ) : null}
+        <div className="activity-summary">
+          <div>
+            <button
+              className="activity-name"
+              type="button"
+              onClick={() => props.onSelect(activity)}
+            >
+              {activity.name}
+            </button>
+            {activity.description ? (
+              <p className="activity-description">{activity.description}</p>
+            ) : null}
+            <div className="activity-metadata">
+              {activity.keepPlaceAndTime && (
+                <span>
+                  <LockKeyhole size={14} />
+                  Place and time locked
+                </span>
+              )}
+              <span>
+                <Clock3 size={14} />
+                {durationLabel(activity.duration)} planned
+              </span>
+              <span>
+                {activityCostLabel(activity, props.trip.input.travelers, props.trip.input.currency)}
+              </span>
+              {!activity.location ? (
+                <span className="location-unverified">
+                  <MapPin size={13} />
+                  Verify location
+                </span>
+              ) : null}
+            </div>
+          </div>
+          <PlacePhoto placeId={activity.googlePlaceId} name={activity.name} />
         </div>
       </div>
+      {props.day.activities[index + 1] ? (
+        <CommuteRow
+          from={activity}
+          to={props.day.activities[index + 1]}
+          mode={props.commutes[index].mode}
+          estimate={props.commutes[index]}
+          editable={props.editable}
+          busy={props.busy}
+          onModeChange={(mode) =>
+            props.onTransportChange(activity.id, props.day.activities[index + 1].id, mode)
+          }
+        />
+      ) : null}
     </li>
   );
 }
@@ -223,15 +250,26 @@ export function Timeline(props: Props) {
           <h2 id="day-title">{props.day.title}</h2>
         </div>
         {props.editable ? (
-          <Button
-            variant="ghost"
-            className="small-button"
-            onClick={props.onAdd}
-            disabled={props.busy || props.day.activities.length >= 12}
-          >
-            <Plus size={17} />
-            Add activity
-          </Button>
+          <div className="timeline-heading-actions">
+            <Button
+              variant="ghost"
+              className="small-button"
+              onClick={props.onReviewTravelTimes}
+              disabled={props.busy || props.day.activities.length < 2}
+            >
+              <Clock3 size={16} />
+              Fit travel times
+            </Button>
+            <Button
+              variant="ghost"
+              className="small-button"
+              onClick={props.onAdd}
+              disabled={props.busy || props.day.activities.length >= 12}
+            >
+              <Plus size={17} />
+              Add activity
+            </Button>
+          </div>
         ) : null}
       </header>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={dragEnd}>
