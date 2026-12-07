@@ -264,6 +264,7 @@ export async function googleRoute(
   requireMeasurements = false,
   signal?: AbortSignal,
 ): Promise<RouteResult> {
+  signal?.throwIfAborted();
   if (activities.length < 2 || activities.some((activity) => !activity.location))
     return {
       path: [],
@@ -293,7 +294,9 @@ export async function googleRoute(
   const paths: Location[][] = [];
   const legs: RouteLeg[] = [];
   for (const batch of batches) {
+    signal?.throwIfAborted();
     await consumeQuota("google_routes", limit("GOOGLE_ROUTES_MONTHLY_LIMIT", 7000), "month");
+    signal?.throwIfAborted();
     const point = (activity: Pick<Activity, "id" | "location">) => ({
       location: { latLng: { latitude: activity.location!.lat, longitude: activity.location!.lng } },
     });
@@ -320,6 +323,7 @@ export async function googleRoute(
         computeAlternativeRoutes: false,
       }),
     });
+    signal?.throwIfAborted();
     const route = result.routes?.[0];
     if (
       !route?.polyline?.encodedPolyline ||

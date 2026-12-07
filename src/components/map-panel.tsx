@@ -2,13 +2,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { MapPin, Plus, Minus, LocateFixed, Footprints, Clock3 } from "lucide-react";
-import { type Activity, type RouteResult, type TripInput } from "@/lib/domain/schema";
+import {
+  transportModes,
+  type Activity,
+  type RouteResult,
+  type TripInput,
+} from "@/lib/domain/schema";
 import { durationLabel } from "@/lib/domain/itinerary";
 import { readableError } from "@/lib/client/api";
 import { useSession } from "./providers";
-import { AppSelect, Spinner, Button } from "./ui";
+import { AppSelect, Spinner } from "./ui";
 import { commuteSignature, type CommuteEstimate, type TransportMode } from "@/lib/domain/commute";
 import { calculateCommuteRoute } from "@/lib/client/commute-routes";
+import type { RouteState } from "@/lib/client/route-state";
+
+const loadingRouteState: RouteState = { status: "loading" };
+const localRouteState: RouteState = { status: "local" };
+const readyRouteState: RouteState = { status: "ready" };
+type RouteOutcome = { result: RouteResult | null; state: RouteState };
+
+function validLocation(location: Activity["location"]) {
+  return Boolean(
+    location &&
+    Number.isFinite(location.lat) &&
+    Number.isFinite(location.lng) &&
+    Math.abs(location.lat) <= 90 &&
+    Math.abs(location.lng) <= 180,
+  );
+}
 
 const ConnectedMap = dynamic(
   () => import("./connected-map").then((module) => module.ConnectedMap),
@@ -163,73 +184,148 @@ export function MapPanel({
   onTransportChange: (mode: TransportMode) => void;
   selectedId: string | null;
   onSelect: (activity: Activity) => void;
-  onRoute: (route: RouteResult | null, signature: string) => void;
+  onRoute: (route: RouteResult | null, signature: string, state?: RouteState) => void;
 }) {
   const session = useSession();
   const mode = commutes.every((leg) => leg.mode === commutes[0]?.mode)
     ? (commutes[0]?.mode ?? initialMode)
     : "mixed";
-  const [road, setRoad] = useState<{ signature: string; result: RouteResult } | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const request = useRef<AbortController | null>(null);
-  const displayedRoutes = useRef(new Map<string, RouteResult>());
+  const [road, setRoad] = useState<(RouteOutcome & { signature: string }) | null>(null);
+  const [retry, setRetry] = useState(0);
+  const displayedRoutes = useRef(new Map<string, RouteOutcome>());
   const signature = commuteSignature(
     activities,
     commutes.map((leg) => leg.mode),
   );
-  const latestSignature = useRef(signature);
-  latestSignature.current = signature;
-  const complete = commutes.every((leg) => leg.minutes !== null && leg.meters !== null);
+  const connected = session.mode === "connected";
+  const sessionReady = session.loading !== true;
+  const complete =
+    commutes.length === Math.max(0, activities.length - 1) &&
+    commutes.every(
+      (leg, index) =>
+        leg.fromId === activities[index]?.id &&
+        leg.toId === activities[index + 1]?.id &&
+        transportModes.includes(leg.mode) &&
+        leg.minutes !== null &&
+        leg.meters !== null &&
+        Number.isFinite(leg.minutes) &&
+        Number.isFinite(leg.meters) &&
+        leg.minutes >= 0 &&
+        leg.meters >= 0,
+    );
+  const queryable =
+    activities.length >= 2 &&
+    complete &&
+    activities.every((activity) => validLocation(activity.location));
+  const unavailableMessage =
+    activities.length < 2
+      ? "Add another stop to calculate travel."
+      : "Travel times unavailable without verified coordinates for every transfer.";
+  const unavailableState = useMemo<RouteState>(
+    () => ({ status: "unavailable", message: unavailableMessage }),
+    [unavailableMessage],
+  );
+  const inputs = useRef({ activities, commutes, signature, connected, sessionReady, queryable });
+  inputs.current = { activities, commutes, signature, connected, sessionReady, queryable };
+  const routeCallback = useRef(onRoute);
+  routeCallback.current = onRoute;
+  // Compare actual geometry and metrics, so a parent's equivalent array copies
+  // cannot cause the route notification to feed another parent state update.
+  const localRouteData = JSON.stringify({
+    path:
+      activities.length > 1 && activities.every((activity) => validLocation(activity.location))
+        ? activities.map((activity) => activity.location!)
+        : [],
+    legs: commutes.flatMap((leg) =>
+      leg.minutes !== null &&
+      leg.meters !== null &&
+      Number.isFinite(leg.minutes) &&
+      Number.isFinite(leg.meters)
+        ? [{ fromId: leg.fromId, toId: leg.toId, minutes: leg.minutes, meters: leg.meters }]
+        : [],
+    ),
+  });
   const localRoute = useMemo<RouteResult>(
     () => ({
-      path:
-        activities.length > 1 && activities.every((activity) => activity.location)
-          ? activities.map((activity) => activity.location!)
-          : [],
-      legs: commutes.flatMap((leg) =>
-        leg.minutes !== null && leg.meters !== null
-          ? [{ fromId: leg.fromId, toId: leg.toId, minutes: leg.minutes, meters: leg.meters }]
-          : [],
-      ),
+      ...(JSON.parse(localRouteData) as Pick<RouteResult, "path" | "legs">),
       status: "illustrative",
       message: "Illustrative route · travel times are rough estimates",
     }),
-    [activities, commutes],
+    [localRouteData],
   );
-  const route =
-    road?.signature === signature
-      ? road.result
-      : (displayedRoutes.current.get(signature) ?? localRoute);
+  const currentRoad = road?.signature === signature ? road : null;
+  const route = connected
+    ? sessionReady && queryable
+      ? (currentRoad?.result ?? null)
+      : null
+    : localRoute;
+  const routeState = !connected
+    ? localRouteState
+    : !sessionReady
+      ? loadingRouteState
+      : !queryable
+        ? unavailableState
+        : (currentRoad?.state ?? loadingRouteState);
+
   useEffect(() => {
-    onRoute(route, signature);
-  }, [route, signature, onRoute]);
-  useEffect(() => {
-    setError("");
-    setLoading(false);
-    return () => request.current?.abort();
-  }, [signature]);
-  async function queryRoadRoute() {
-    if (request.current && !request.current.signal.aborted) return;
+    if (!connected || !sessionReady || !queryable) return;
+    const cached = displayedRoutes.current.get(signature);
+    if (cached) {
+      displayedRoutes.current.delete(signature);
+      displayedRoutes.current.set(signature, cached);
+      setRoad({ signature, ...cached });
+      return;
+    }
+    let active = true;
     const controller = new AbortController();
-    request.current = controller;
-    const requestedSignature = signature;
-    setLoading(true);
-    setError("");
-    try {
-      const result = await calculateCommuteRoute(activities, commutes, controller.signal);
-      if (controller.signal.aborted || latestSignature.current !== requestedSignature) return;
+    const current = () =>
+      active &&
+      !controller.signal.aborted &&
+      inputs.current.connected &&
+      inputs.current.sessionReady &&
+      inputs.current.queryable &&
+      inputs.current.signature === signature;
+    const remember = (outcome: RouteOutcome) => {
+      if (!current()) return;
       if (displayedRoutes.current.size >= 20)
         displayedRoutes.current.delete(displayedRoutes.current.keys().next().value!);
-      displayedRoutes.current.set(requestedSignature, result);
-      setRoad({ signature: requestedSignature, result });
-    } catch (error) {
-      if (!controller.signal.aborted && latestSignature.current === requestedSignature)
-        setError(readableError(error));
-    } finally {
-      if (request.current === controller) request.current = null;
-      if (latestSignature.current === requestedSignature) setLoading(false);
-    }
+      displayedRoutes.current.set(signature, outcome);
+      setRoad({ signature, ...outcome });
+    };
+    const timer = setTimeout(() => {
+      if (!current()) return;
+      const snapshot = inputs.current;
+      void (async () => {
+        try {
+          const result = await calculateCommuteRoute(
+            snapshot.activities,
+            snapshot.commutes,
+            controller.signal,
+          );
+          if (result.status !== "live")
+            throw new Error(
+              "Google travel times are unavailable for this route. Please try again.",
+            );
+          remember({ result, state: readyRouteState });
+        } catch (error) {
+          remember({ result: null, state: { status: "error", message: readableError(error) } });
+        }
+      })();
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [connected, sessionReady, queryable, signature, retry]);
+  useEffect(() => {
+    routeCallback.current(route, signature, routeState);
+  }, [route, signature, routeState]);
+
+  function retryRoadRoute() {
+    displayedRoutes.current.delete(signature);
+    setRoad(null);
+    setRetry((previous) => previous + 1);
   }
   return (
     <aside className="map-panel">
@@ -274,19 +370,19 @@ export function MapPanel({
         />
       )}
       <div className="route-summary">
-        {loading ? (
+        {routeState.status === "loading" ? (
           <span>
             <Spinner label="Calculating route" />
             Finding your route…
           </span>
-        ) : error ? (
+        ) : routeState.status === "error" ? (
           <span className="route-error">
-            {error}
-            <button type="button" className="text-button" onClick={() => void queryRoadRoute()}>
+            {routeState.message}
+            <button type="button" className="text-button" onClick={retryRoadRoute}>
               Retry route
             </button>
           </span>
-        ) : route.legs.length ? (
+        ) : route?.legs.length ? (
           <>
             <span>
               <Footprints size={16} />
@@ -300,14 +396,10 @@ export function MapPanel({
             </span>
           </>
         ) : (
-          <span>
-            {activities.length < 2
-              ? "Add another stop to estimate travel."
-              : "Travel estimates unavailable without verified coordinates."}
-          </span>
+          <span>{routeState.message ?? unavailableMessage}</span>
         )}
       </div>
-      {route.status === "illustrative" && route.legs.length ? (
+      {route?.status === "illustrative" && route.legs.length ? (
         <p className="map-footnote">{route.message}</p>
       ) : null}
       {commutes.length ? (
@@ -318,19 +410,10 @@ export function MapPanel({
       ) : null}
       {session.mode === "connected" ? (
         <div className="road-route-actions">
-          <Button
-            variant="secondary"
-            className="small-button"
-            busy={loading}
-            disabled={!complete || !commutes.length}
-            onClick={() => void queryRoadRoute()}
-          >
-            Calculate road route
-          </Button>
           <p className="map-footnote">
-            {route.status === "live"
+            {route?.status === "live"
               ? "Google route estimate. Driving excludes live traffic; transit is not matched to your planned departure time."
-              : "Dashed lines connect stops; travel times use local estimates. Query Google only when needed."}
+              : "Google routes update automatically when stops or transport change. Driving excludes live traffic; transit is not matched to your planned departure time."}
           </p>
         </div>
       ) : null}

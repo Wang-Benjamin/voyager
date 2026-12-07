@@ -19,7 +19,7 @@ function validLocation(location: Location | null): location is Location {
 
 function unavailable(): never {
   throw new ApiError(
-    "A road route could not be calculated for every transfer. Local estimates are still available.",
+    "A Google route could not be calculated for every transfer. Please try again.",
     "ROUTE_UNAVAILABLE",
     502,
   );

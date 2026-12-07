@@ -1,9 +1,10 @@
 "use client";
 import { AlertTriangle, ArrowRight, Bike, Car, Footprints, TramFront } from "lucide-react";
-import { estimateCommute, type CommuteEstimate } from "@/lib/domain/commute";
+import { COMMUTE_HEURISTICS, estimateCommute, type CommuteEstimate } from "@/lib/domain/commute";
 import { clock, durationLabel, minutes } from "@/lib/domain/itinerary";
+import type { RouteState } from "@/lib/client/route-state";
 import type { Activity, TripInput } from "@/lib/domain/schema";
-import { AppSelect } from "./ui";
+import { AppSelect, Spinner } from "./ui";
 
 type Mode = TripInput["transport"];
 type Props = {
@@ -14,6 +15,7 @@ type Props = {
   busy: boolean;
   onModeChange: (mode: Mode) => void;
   estimate?: CommuteEstimate;
+  routeState?: RouteState;
 };
 
 const options: { value: Mode; label: string }[] = [
@@ -30,6 +32,20 @@ function arrivalLabel(value: number) {
   return days === 0 ? time : `${time} (+${days} ${days === 1 ? "day" : "days"})`;
 }
 
+function measuredCommute(
+  estimate: CommuteEstimate | null,
+): estimate is CommuteEstimate & { meters: number; minutes: number } {
+  return Boolean(
+    estimate &&
+    estimate.meters !== null &&
+    estimate.minutes !== null &&
+    Number.isFinite(estimate.meters) &&
+    Number.isFinite(estimate.minutes) &&
+    estimate.meters >= 0 &&
+    estimate.minutes >= 0,
+  );
+}
+
 export function CommuteRow({
   from,
   to,
@@ -38,14 +54,30 @@ export function CommuteRow({
   busy,
   onModeChange,
   estimate: supplied,
+  routeState,
 }: Props) {
-  const estimate = supplied ?? estimateCommute(from, to, mode);
+  const status = routeState?.status ?? "local";
+  const google =
+    supplied?.source === "google" &&
+    supplied.fromId === from.id &&
+    supplied.toId === to.id &&
+    supplied.mode === mode
+      ? supplied
+      : null;
+  const estimate =
+    status === "local"
+      ? (supplied ?? estimateCommute(from, to, mode))
+      : status === "ready"
+        ? google
+        : null;
+  const measured = measuredCommute(estimate) ? estimate : null;
+  const bufferMinutes = estimate?.bufferMinutes ?? COMMUTE_HEURISTICS.bufferMinutes;
+  const showNotes = status === "local" || (status === "ready" && Boolean(measured));
   const Icon = icons[mode];
   const available = minutes(to.startTime) - (minutes(from.startTime) + from.duration);
-  const arrival =
-    estimate.minutes === null
-      ? null
-      : minutes(from.startTime) + from.duration + estimate.minutes + estimate.bufferMinutes;
+  const arrival = measured
+    ? minutes(from.startTime) + from.duration + measured.minutes + bufferMinutes
+    : null;
   const tight = arrival !== null && arrival > minutes(to.startTime);
 
   return (
@@ -71,31 +103,48 @@ export function CommuteRow({
         )}
       </div>
       <div className="commute-metrics">
-        {estimate.meters === null || estimate.minutes === null ? (
-          <span>Travel estimate unavailable. Verify both locations.</span>
+        {status === "loading" ? (
+          <span>
+            <Spinner label="Calculating Google Maps travel time" />
+            Calculating Google Maps travel time…
+          </span>
+        ) : status === "error" ? (
+          <span>Google Maps travel time unavailable.</span>
+        ) : status === "unavailable" ? (
+          <span>Google Maps travel time unavailable. Verify both locations.</span>
+        ) : !measured ? (
+          <span>
+            {status === "local"
+              ? "Travel estimate unavailable. Verify both locations."
+              : "Google Maps travel time unavailable."}
+          </span>
         ) : (
           <span>
-            {estimate.source === "google" ? "Google Maps route estimate" : "Estimated"}{" "}
-            {estimate.meters < 1000
-              ? `${Math.round(estimate.meters)} m`
-              : `${(estimate.meters / 1000).toFixed(1)} km`}
+            {measured.source === "google" ? "Google Maps route estimate" : "Estimated"}{" "}
+            {measured.meters < 1000
+              ? `${Math.round(measured.meters)} m`
+              : `${(measured.meters / 1000).toFixed(1)} km`}
             {" · "}
-            {durationLabel(estimate.minutes)} travel
+            {durationLabel(measured.minutes)} travel
           </span>
         )}
-        <span className="commute-buffer">+ {estimate.bufferMinutes} min buffer</span>
+        <span className="commute-buffer">+ {bufferMinutes} min buffer</span>
       </div>
-      {mode === "transit" && estimate.source === "google" ? (
+      {(status === "error" || status === "unavailable" || (status === "ready" && !measured)) &&
+      routeState?.message ? (
+        <p className="commute-note">{routeState.message}</p>
+      ) : null}
+      {showNotes && mode === "transit" && estimate?.source === "google" ? (
         <p className="commute-note">
           Google Maps transit estimate; departure time is not matched to your trip date.
         </p>
-      ) : estimate.rough ? (
+      ) : showNotes && estimate?.rough ? (
         <p className="commute-note">
           Rough public transit estimate; actual timetables and live traffic are not included.
         </p>
-      ) : mode === "drive" ? (
+      ) : showNotes && mode === "drive" ? (
         <p className="commute-note">
-          {estimate.source === "google"
+          {estimate?.source === "google"
             ? "Google Maps driving estimate excludes live traffic."
             : "Driving estimate includes parking time, without live traffic."}
         </p>

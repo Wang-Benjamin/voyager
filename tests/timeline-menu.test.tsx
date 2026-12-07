@@ -62,4 +62,49 @@ describe("activity menu and detail entry points", () => {
     expect(onReplace).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog", { name: "Choose an alternative" })).toBeNull();
   });
+
+  it("propagates Google loading to every commute while keeping the saved transport choices", () => {
+    const { props, first } = fixture();
+    const second = props.day.activities[1];
+    props.day.transferModes = [{ fromId: first.id, toId: second.id, mode: "transit" }];
+    render(<Timeline {...props} commutes={[]} routeState={{ status: "loading" }} />);
+    const legs = screen.getAllByRole("group", { name: /^Travel from / });
+    expect(legs).toHaveLength(props.day.activities.length - 1);
+    for (const leg of legs) {
+      expect(within(leg).getByText("Calculating Google Maps travel time…")).toBeTruthy();
+      expect(within(leg).getByText("+ 5 min buffer")).toBeTruthy();
+      expect(within(leg).queryByText(/Estimated .* travel/)).toBeNull();
+    }
+    expect(
+      screen.getByRole("combobox", { name: `Transport from ${first.name} to ${second.name}` })
+        .textContent,
+    ).toContain("Public transit");
+    expect(
+      (screen.getByRole("button", { name: "Fit travel times" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (
+        screen.getByRole("combobox", {
+          name: `Transport from ${first.name} to ${second.name}`,
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+  });
+
+  it("allows fitting visit times only for local estimates or ready Google routes", () => {
+    const { props } = fixture();
+    const { rerender } = render(<Timeline {...props} routeState={{ status: "loading" }} />);
+    for (const status of ["loading", "error", "unavailable"] as const) {
+      rerender(<Timeline {...props} routeState={{ status }} />);
+      expect(
+        (screen.getByRole("button", { name: "Fit travel times" }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+    }
+    for (const status of ["local", "ready"] as const) {
+      rerender(<Timeline {...props} routeState={{ status }} />);
+      expect(
+        (screen.getByRole("button", { name: "Fit travel times" }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+    }
+  });
 });

@@ -56,6 +56,7 @@ import {
 } from "@/lib/domain/commute";
 import { fitCommuteSchedule, rescheduleCommutes } from "@/lib/domain/commute-schedule";
 import { previewAlternative } from "@/lib/domain/alternative-selection";
+import type { RouteState } from "@/lib/client/route-state";
 const AlternativePicker = dynamic(
   () => import("./alternative-picker").then((module) => module.AlternativePicker),
   { loading: () => null },
@@ -137,6 +138,9 @@ export function TripWorkspace({
   const [renameOpen, setRenameOpen] = useState(false);
   const [newTitle, setNewTitle] = useState(initial.title);
   const [route, setRoute] = useState<(RouteResult & { signature: string }) | null>(null);
+  const [routeReport, setRouteReport] = useState<{ signature: string; state: RouteState } | null>(
+    null,
+  );
   const [pending, setPending] = useState<Pending | null>(null);
   const [remote, setRemote] = useState<Plan | null>(null);
   const [conflictOpen, setConflictOpen] = useState(false);
@@ -157,6 +161,12 @@ export function TripWorkspace({
     estimates.map((leg) => leg.mode),
   );
   const currentRoute = route?.signature === routeSignature ? route : null;
+  const routeState: RouteState =
+    session.mode !== "connected"
+      ? { status: "local" }
+      : routeReport?.signature === routeSignature
+        ? routeReport.state
+        : { status: "loading" };
   const commutes = estimates.map((estimate) => {
     const leg =
       currentRoute?.status === "live"
@@ -169,10 +179,20 @@ export function TripWorkspace({
       : estimate;
   });
   const cost = totals(trip);
-  const issues = warnings(trip, currentRoute?.legs, true);
+  const issues = warnings(trip, currentRoute?.legs, true).filter(
+    (issue) =>
+      session.mode !== "connected" ||
+      issue.code !== "travel" ||
+      (currentRoute?.status === "live" && issue.dayId === day.id),
+  );
   const routeChanged = useCallback(
-    (value: RouteResult | null, signature: string) =>
-      setRoute(value ? { ...value, signature } : null),
+    (value: RouteResult | null, signature: string, state?: RouteState) => {
+      setRoute(value ? { ...value, signature } : null);
+      setRouteReport({
+        signature,
+        state: state ?? { status: value?.status === "live" ? "ready" : "local" },
+      });
+    },
     [],
   );
   const planId = plan?.id;
@@ -457,7 +477,6 @@ export function TripWorkspace({
       );
       await commit(next, () => {
         setAlternative(null);
-        setRoute(null);
         notify("Alternative applied. Visit times and budget updated.");
       });
     } catch (error) {
@@ -684,6 +703,10 @@ export function TripWorkspace({
   }
   function reviewTravelTimes() {
     if (!editable || locked || day.activities.length < 2) return;
+    if (session.mode === "connected" && routeState.status !== "ready") {
+      notify("Wait for Google Maps travel times before fitting the schedule.", "info");
+      return;
+    }
     try {
       const updated = fitCommuteSchedule(day, commutes);
       if (
@@ -946,6 +969,7 @@ export function TripWorkspace({
           busy={locked}
           selectedId={detail?.id ?? null}
           commutes={commutes}
+          routeState={routeState}
           onTransportChange={changeTransport}
           onReviewTravelTimes={reviewTravelTimes}
           onSelect={setDetail}

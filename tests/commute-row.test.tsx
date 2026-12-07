@@ -6,7 +6,8 @@ import { CommuteRow } from "@/components/commute-row";
 import { defaultTripInput, makeDemoTrip } from "@/lib/domain/demo";
 import type { Activity, TripInput } from "@/lib/domain/schema";
 
-vi.mock("@/components/ui", () => ({
+vi.mock("@/components/ui", async (original) => ({
+  ...(await original<typeof import("@/components/ui")>()),
   AppSelect: ({
     value,
     onChange,
@@ -152,5 +153,163 @@ describe("per-leg commute controls", () => {
     expect(screen.getByText("Google Maps route estimate 2.4 km · 17 min travel")).toBeTruthy();
     expect(screen.getByText(/departure time is not matched to your trip date/)).toBeTruthy();
     expect(screen.queryByText(/Rough public transit estimate/)).toBeNull();
+  });
+
+  it.each(["transit", "drive"] as const)(
+    "hides local %s numbers, notes and warnings while Google routing loads",
+    (mode) => {
+      render(
+        <CommuteRow
+          {...base}
+          mode={mode}
+          to={{ ...to, startTime: "09:31" }}
+          routeState={{ status: "loading" }}
+        />,
+      );
+      expect(screen.getByText("Calculating Google Maps travel time…")).toBeTruthy();
+      expect(
+        screen.getByRole("status", { name: "Calculating Google Maps travel time" }),
+      ).toBeTruthy();
+      expect((screen.getByRole("combobox") as HTMLSelectElement).disabled).toBe(false);
+      expect(screen.getByText("+ 5 min buffer")).toBeTruthy();
+      expect(screen.queryByText(/Estimated .* travel/)).toBeNull();
+      expect(screen.queryByText(/Tight connection/)).toBeNull();
+      expect(screen.queryByText(/Rough public transit/)).toBeNull();
+      expect(screen.queryByText(/parking time/)).toBeNull();
+    },
+  );
+
+  it("shows a Google error without falling back to local travel numbers or a retry action", () => {
+    render(
+      <CommuteRow
+        {...base}
+        mode="transit"
+        to={{ ...to, startTime: "09:31" }}
+        routeState={{
+          status: "error",
+          message: "Routes are temporarily unavailable. Retry in the map panel.",
+        }}
+      />,
+    );
+    expect(screen.getByText("Google Maps travel time unavailable.")).toBeTruthy();
+    expect(
+      screen.getByText("Routes are temporarily unavailable. Retry in the map panel."),
+    ).toBeTruthy();
+    expect(screen.getByText("+ 5 min buffer")).toBeTruthy();
+    expect(screen.queryByText(/Estimated .* travel/)).toBeNull();
+    expect(screen.queryByText(/Rough public transit/)).toBeNull();
+    expect(screen.queryByText(/Tight connection/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
+  });
+
+  it("asks to verify locations for an unavailable connected leg instead of showing zero travel", () => {
+    render(
+      <CommuteRow
+        {...base}
+        from={{ ...from, location: null }}
+        routeState={{ status: "unavailable" }}
+      />,
+    );
+    expect(
+      screen.getByText("Google Maps travel time unavailable. Verify both locations."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Estimated .* travel/)).toBeNull();
+    expect(screen.queryByText(/0 m · 0 min/)).toBeNull();
+    expect(screen.queryByText(/Tight connection/)).toBeNull();
+  });
+
+  it("uses a ready Google leg for both travel metrics and arrival warnings", () => {
+    render(
+      <CommuteRow
+        {...base}
+        to={{ ...to, startTime: "09:31" }}
+        routeState={{ status: "ready" }}
+        estimate={{
+          fromId: from.id,
+          toId: to.id,
+          mode: "walk",
+          source: "google",
+          rough: false,
+          meters: 2800,
+          minutes: 33,
+          bufferMinutes: 5,
+        }}
+      />,
+    );
+    expect(screen.getByText("Google Maps route estimate 2.8 km · 33 min travel")).toBeTruthy();
+    expect(screen.getByText(/earliest estimated arrival 10:08/)).toBeTruthy();
+    expect(screen.queryByText(/^Estimated .* travel/)).toBeNull();
+  });
+
+  it("does not use a local or stale-mode leg when connected routing claims readiness", () => {
+    const { rerender } = render(
+      <CommuteRow {...base} to={{ ...to, startTime: "09:31" }} routeState={{ status: "ready" }} />,
+    );
+    expect(screen.getByText("Google Maps travel time unavailable.")).toBeTruthy();
+    expect(screen.queryByText(/Estimated .* travel/)).toBeNull();
+    rerender(
+      <CommuteRow
+        {...base}
+        to={{ ...to, startTime: "09:31" }}
+        routeState={{ status: "ready" }}
+        estimate={{
+          fromId: from.id,
+          toId: to.id,
+          mode: "drive",
+          source: "google",
+          rough: false,
+          meters: 9876,
+          minutes: 99,
+          bufferMinutes: 5,
+        }}
+      />,
+    );
+    expect(screen.getByText("Google Maps travel time unavailable.")).toBeTruthy();
+    expect(screen.queryByText(/99 min/)).toBeNull();
+    expect(screen.queryByText(/Tight connection/)).toBeNull();
+  });
+
+  it("removes previously displayed Google metrics when a new request starts or fails", () => {
+    const google = {
+      fromId: from.id,
+      toId: to.id,
+      mode: "walk" as const,
+      source: "google" as const,
+      rough: false,
+      meters: 2800,
+      minutes: 33,
+      bufferMinutes: 5,
+    };
+    const { rerender } = render(
+      <CommuteRow
+        {...base}
+        to={{ ...to, startTime: "09:31" }}
+        routeState={{ status: "ready" }}
+        estimate={google}
+      />,
+    );
+    expect(screen.getByText(/2\.8 km · 33 min travel/)).toBeTruthy();
+    rerender(
+      <CommuteRow
+        {...base}
+        to={{ ...to, startTime: "09:31" }}
+        routeState={{ status: "loading" }}
+        estimate={google}
+      />,
+    );
+    expect(screen.getByText("Calculating Google Maps travel time…")).toBeTruthy();
+    expect(screen.queryByText(/2\.8 km · 33 min travel/)).toBeNull();
+    expect(screen.queryByText(/Tight connection/)).toBeNull();
+    rerender(
+      <CommuteRow
+        {...base}
+        to={{ ...to, startTime: "09:31" }}
+        routeState={{ status: "error" }}
+        estimate={google}
+      />,
+    );
+    expect(screen.getByText("Google Maps travel time unavailable.")).toBeTruthy();
+    expect(screen.queryByText(/2\.8 km · 33 min travel/)).toBeNull();
+    expect(screen.queryByText(/Tight connection/)).toBeNull();
   });
 });

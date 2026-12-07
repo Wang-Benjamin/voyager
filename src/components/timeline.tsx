@@ -35,7 +35,8 @@ import {
   LockKeyhole,
 } from "lucide-react";
 import { type Activity, type Itinerary, type TripDay } from "@/lib/domain/schema";
-import { type CommuteEstimate, type TransportMode } from "@/lib/domain/commute";
+import { transferModeFor, type CommuteEstimate, type TransportMode } from "@/lib/domain/commute";
+import type { RouteState } from "@/lib/client/route-state";
 import { activityCostLabel, durationLabel, localDate } from "@/lib/domain/itinerary";
 import { Button } from "./ui";
 import { PlacePhoto } from "./place-photo";
@@ -67,6 +68,7 @@ type Props = {
   busy: boolean;
   selectedId: string | null;
   commutes: CommuteEstimate[];
+  routeState?: RouteState;
   onTransportChange: (fromId: string, toId: string, mode: TransportMode) => void;
   onReviewTravelTimes: () => void;
   onSelect: (activity: Activity) => void;
@@ -197,8 +199,17 @@ function ActivityRow({ activity, index, ...props }: Props & { activity: Activity
         <CommuteRow
           from={activity}
           to={props.day.activities[index + 1]}
-          mode={props.commutes[index].mode}
+          mode={
+            props.commutes[index]?.mode ??
+            transferModeFor(
+              props.day,
+              activity.id,
+              props.day.activities[index + 1].id,
+              props.day.transport ?? props.trip.input.transport,
+            )
+          }
           estimate={props.commutes[index]}
+          routeState={props.routeState}
           editable={props.editable}
           busy={props.busy}
           onModeChange={(mode) =>
@@ -237,7 +248,13 @@ export function Timeline(props: Props) {
               variant="ghost"
               className="small-button"
               onClick={props.onReviewTravelTimes}
-              disabled={props.busy || props.day.activities.length < 2}
+              disabled={
+                props.busy ||
+                props.day.activities.length < 2 ||
+                (props.routeState !== undefined &&
+                  props.routeState.status !== "local" &&
+                  props.routeState.status !== "ready")
+              }
             >
               <Clock3 size={16} />
               Fit travel times
