@@ -2,23 +2,43 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
-  Plus,
-  Search,
-  X,
-  MapPin,
-  CalendarDays,
-  Users,
-  ArrowUpRight,
-  Copy,
-  Trash2,
-  Map,
-} from "lucide-react";
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { Map as MapIcon, Plus, Search, X } from "lucide-react";
 import { type Plan, type PlanSummary } from "@/lib/domain/schema";
-import { localDate, toItinerary } from "@/lib/domain/itinerary";
+import { toItinerary } from "@/lib/domain/itinerary";
 import { api, readableError } from "@/lib/client/api";
 import { useSession, useNotify } from "./providers";
 import { AuthDialog } from "./auth-dialog";
+import { SavedTripCard } from "./saved-trip-card";
 import { Button, Input, Spinner, ErrorNotice, EmptyState, ConfirmDialog } from "./ui";
+
+function orderKey(uid: string) {
+  return `voyager:trip-order:v1:${uid}`;
+}
+
+function orderedTrips(trips: PlanSummary[], uid: string) {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(orderKey(uid)) ?? "[]");
+    if (!Array.isArray(saved)) return trips;
+    const ranks = new Map(saved.map((id, index) => [id, index]));
+    // Trips not in the saved order are new and keep the server's most-recent-first order.
+    return trips.toSorted((a, b) => (ranks.get(a.id) ?? -1) - (ranks.get(b.id) ?? -1));
+  } catch {
+    return trips;
+  }
+}
 
 export function TripsList({ compact = false }: { compact?: boolean }) {
   const session = useSession();
@@ -31,6 +51,10 @@ export function TripsList({ compact = false }: { compact?: boolean }) {
   const [deleting, setDeleting] = useState<PlanSummary | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const uid = session.profile?.uid;
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
   const load = useCallback(async () => {
     if (!uid) {
       setLoading(false);
@@ -40,7 +64,7 @@ export function TripsList({ compact = false }: { compact?: boolean }) {
     setError("");
     try {
       const result = await api<{ plans: PlanSummary[] }>("plans");
-      setTrips(result.plans);
+      setTrips(orderedTrips(result.plans, uid));
     } catch (error) {
       setError(readableError(error));
     } finally {
@@ -95,7 +119,7 @@ export function TripsList({ compact = false }: { compact?: boolean }) {
     return (
       <div className={compact ? "" : "page"}>
         <EmptyState
-          icon={<Map size={30} />}
+          icon={<MapIcon size={30} />}
           title="Sign in to see your trips"
           action={<Button onClick={() => setAuthOpen(true)}>Sign in</Button>}
         />
@@ -105,8 +129,29 @@ export function TripsList({ compact = false }: { compact?: boolean }) {
   const filtered = trips.filter((trip) =>
     `${trip.title} ${trip.input.destination}`.toLowerCase().includes(query.toLowerCase()),
   );
+  const visibleIds = filtered.map((trip) => trip.id);
+  function moveTrip(from: number, to: number) {
+    if (
+      !uid ||
+      from === to ||
+      from < 0 ||
+      from >= filtered.length ||
+      to < 0 ||
+      to >= filtered.length
+    )
+      return;
+    const sorted = arrayMove(filtered, from, to);
+    const visible = new Set(visibleIds);
+    let index = 0;
+    const next = trips.map((trip) => (visible.has(trip.id) ? sorted[index++] : trip));
+    setTrips(next);
+    try {
+      localStorage.setItem(orderKey(uid), JSON.stringify(next.map((trip) => trip.id)));
+    } catch {
+      // Keep the new order for this visit when browser storage is unavailable.
+    }
+  }
   const SectionHeading = compact ? "h2" : "h1";
-  const TripHeading = compact ? "h3" : "h2";
   return (
     <section className={compact ? "account-trips" : "page trips-page"}>
       <header className="page-heading heading-with-action">
@@ -145,72 +190,39 @@ export function TripsList({ compact = false }: { compact?: boolean }) {
             ) : null}
           </div>
           {filtered.length ? (
-            <ul className="saved-trips-list">
-              {filtered.map((trip, index) => (
-                <li className="saved-trip" key={trip.id}>
-                  <div className={`destination-tile tile-${index % 3}`} aria-hidden="true">
-                    <MapPin size={31} strokeWidth={1.3} />
-                    <span>{trip.input.destination.split(",")[0]}</span>
-                  </div>
-                  <div className="saved-trip-info">
-                    <span className="saved-trip-role">
-                      {trip.role === "owner" ? "Your trip" : `Shared · ${trip.role}`}
-                    </span>
-                    <Link href={`/trips/${trip.id}`}>
-                      <TripHeading className="saved-trip-title">{trip.title}</TripHeading>
-                    </Link>
-                    <div className="saved-trip-meta">
-                      <span>
-                        <CalendarDays size={15} />
-                        {localDate(trip.input.startDate)}–
-                        {localDate(trip.input.endDate, {
-                          month: "short",
-                          day: "numeric",
-                          year: "numeric",
-                        })}
-                      </span>
-                      <span>
-                        <Users size={15} />
-                        {trip.input.travelers} travelers
-                      </span>
-                      <span>{trip.activityCount} activities</span>
-                    </div>
-                  </div>
-                  <div className="saved-trip-actions">
-                    <Link
-                      className="icon-button"
-                      href={`/trips/${trip.id}`}
-                      aria-label={`Open ${trip.title}`}
-                    >
-                      <ArrowUpRight size={21} />
-                    </Link>
-                    <button
-                      className="icon-button"
-                      type="button"
-                      aria-label={`Duplicate ${trip.title}`}
-                      disabled={Boolean(busy)}
-                      onClick={() => void duplicate(trip)}
-                    >
-                      {busy === trip.id && !deleting ? <Spinner /> : <Copy size={17} />}
-                    </button>
-                    {trip.role === "owner" ? (
-                      <button
-                        className="icon-button"
-                        type="button"
-                        aria-label={`Delete ${trip.title}`}
-                        disabled={Boolean(busy)}
-                        onClick={() => {
-                          setError("");
-                          setDeleting(trip);
-                        }}
-                      >
-                        <Trash2 size={17} />
-                      </button>
-                    ) : null}
-                  </div>
-                </li>
-              ))}
-            </ul>
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragEnd={({ active, over }) => {
+                if (over)
+                  moveTrip(
+                    visibleIds.indexOf(String(active.id)),
+                    visibleIds.indexOf(String(over.id)),
+                  );
+              }}
+            >
+              <SortableContext items={visibleIds} strategy={verticalListSortingStrategy}>
+                <ul className="saved-trips-list" aria-label="Trip list">
+                  {filtered.map((trip, index) => (
+                    <SavedTripCard
+                      key={trip.id}
+                      trip={trip}
+                      compact={compact}
+                      index={index}
+                      count={filtered.length}
+                      busy={Boolean(busy)}
+                      copying={busy === trip.id && !deleting}
+                      onMove={(offset) => moveTrip(index, index + offset)}
+                      onDuplicate={() => void duplicate(trip)}
+                      onDelete={() => {
+                        setError("");
+                        setDeleting(trip);
+                      }}
+                    />
+                  ))}
+                </ul>
+              </SortableContext>
+            </DndContext>
           ) : (
             <EmptyState
               icon={<Search size={27} />}
@@ -230,7 +242,7 @@ export function TripsList({ compact = false }: { compact?: boolean }) {
         </>
       ) : (
         <p className="trips-empty" role="status">
-          <Map size={19} aria-hidden="true" />
+          <MapIcon size={19} aria-hidden="true" />
           No saved trips yet.
         </p>
       )}

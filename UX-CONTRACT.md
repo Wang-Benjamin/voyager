@@ -31,11 +31,13 @@ Travelers plan and revise daily itineraries. English UI; Gregorian date-only tri
 
 Semantic buttons and links, visible keyboard focus, hover and pressed feedback, stable busy dimensions. Disabled controls explain the reason when needed. Passwords start masked with an accessible reveal button. Fields have associated labels, text errors, and first-invalid focus. Forms use noValidate. Textareas do not resize manually.
 
+Profile shows the initial avatar above the centered username. The username button opens inline editing, with Enter to save and Escape to cancel. Change password opens a dialog with current, new, and confirmation fields. Matching new passwords are required before submitting. Cancel discards the dialog values.
+
 ## Dataset navigation
 
 Destination autocomplete is owned by `DestinationSearch`: debounce 300ms, require two characters, abort superseded requests, ignore stale completions, support IME composition and keyboard selection, and retain manual city entry if suggestions fail. City queries are transient form state. Budget help opens on hover, keyboard focus, or tap and closes with Escape or leaving the trigger. New planning dates start empty; end selection follows a valid start date and allows at most 14 inclusive days. The server validates new generation dates against today in the browser's IANA time zone; historical saved trips retain their original dates.
 
-Saved trips are bounded to the latest 100 accessible plans, sorted by update time, and filtered locally. The query is transient account-specific state and deliberately kept out of URLs. Empty, no-results, loading, and retry states are distinct. Lists use native document scrolling.
+Saved trips are bounded to the latest 100 accessible plans and filtered locally. The query is transient account-specific state and deliberately kept out of URLs. Profile and My trips use normal page scrolling. Each trip is a card that can be reordered with its drag handle or the Move up and Move down actions. The custom order is stored per account in the current browser and shared by both pages. Trips not yet in the custom order appear first, newest updated first. Empty, no-results, loading, and retry states are distinct.
 
 ## Flow ledger
 

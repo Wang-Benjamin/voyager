@@ -2269,7 +2269,7 @@ input[type="checkbox"] {
   align-items: center;
   position: relative;
   max-width: 410px;
-  margin: 0 0 25px;
+  margin: 0 0 16px;
 }
 .trip-search > svg {
   position: absolute;
@@ -2288,48 +2288,38 @@ input[type="checkbox"] {
   list-style: none;
   padding: 0;
   margin: 0;
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: 16px;
 }
 .saved-trip {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 20px;
+  min-height: 146px;
   padding: 20px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  min-width: 0;
+}
+.saved-trip-dragging {
+  z-index: 1;
+  border-color: var(--primary);
+  box-shadow: 0 8px 22px #1730421f;
+}
+.saved-trip-grip {
+  color: var(--muted);
 }
 .destination-tile {
+  width: 104px;
   height: 104px;
-  width: 145px;
   flex-shrink: 0;
   border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 8px;
-  color: #3a727a;
-  background: #deeeee;
-  font-family: var(--font-display);
-  font-size: 12px;
-  font-weight: 600;
-  overflow: hidden;
-}
-.destination-tile > span {
-  overflow-wrap: anywhere;
-  text-align: center;
-  padding: 0 6px;
-}
-.tile-1 {
-  background: #edf0df;
-  color: #657c45;
-}
-.tile-2 {
-  background: #e7e9f1;
-  color: #606b91;
+  display: grid;
+  place-items: center;
+  color: var(--primary);
+  background: var(--selected);
 }
 .saved-trip-info {
   flex: 1;
@@ -2337,18 +2327,21 @@ input[type="checkbox"] {
 }
 .saved-trip-title {
   font-size: 21px;
-  margin: 4px 0 12px;
+  margin: 0 0 4px;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
-.saved-trip-info a:hover .saved-trip-title {
+.saved-trip-title a {
+  color: inherit;
+}
+.saved-trip-title a:hover {
   color: var(--primary);
 }
-.saved-trip-role {
-  font-size: 12px;
-  text-transform: none;
-  letter-spacing: 0;
+.saved-trip-destination {
+  margin: 0 0 6px;
+  font-size: 14px;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 .saved-trip-meta {
   display: flex;
@@ -2362,11 +2355,6 @@ input[type="checkbox"] {
   align-items: center;
   gap: 8px;
 }
-.saved-trip-actions {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-}
 .list-limit {
   font-size: 12px;
   color: var(--muted);
@@ -2376,51 +2364,52 @@ input[type="checkbox"] {
   max-width: 1000px;
 }
 .account-panel {
+  display: grid;
+  justify-items: center;
+  gap: 20px;
+  padding: 32px 20px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
-.account-row {
+.account-profile-controls {
   display: grid;
-  grid-template-columns: minmax(100px, 1fr) minmax(0, 4fr);
-  align-items: center;
-  gap: 16px 24px;
-  min-height: 76px;
-  padding: 16px 24px;
-}
-.account-row + .account-row {
-  border-top: 1px solid var(--border);
-}
-.account-row-label {
-  font-weight: 600;
-}
-.account-email,
-.account-username-controls {
-  display: flex;
-  align-items: center;
   gap: 12px;
+  width: min(100%, 320px);
 }
-.account-email {
+.account-username-button {
+  position: relative;
+  color: var(--ink);
+  border-color: var(--border);
+  min-height: var(--control-height);
+  padding-inline: 42px;
+}
+.account-username-button > span {
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+}
+.account-username-button > span > span {
+  text-align: center;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
-.account-username-controls .input {
-  min-width: 0;
-  max-width: 350px;
+.account-username-button svg {
+  position: absolute;
+  inset-inline-end: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--primary);
 }
-.account-username-controls .button {
-  flex-shrink: 0;
+.account-username-editor {
+  display: grid;
+  gap: 12px;
 }
-.account-row .field-error {
-  margin: 6px 0 0;
+.account-username-input {
+  text-align: center;
 }
-.account-password-row {
-  align-items: start;
-}
-.account-password-form {
-  width: min(100%, 350px);
-}
-.account-password-form .button {
-  align-self: flex-start;
+.account-username-editor .field-error {
+  margin: 0;
 }
 .account-trips {
   margin-top: 40px;
@@ -2653,13 +2642,6 @@ input[type="checkbox"] {
   }
   .saved-trip {
     gap: 16px;
-  }
-  .destination-tile {
-    width: 90px;
-    height: 100px;
-  }
-  .saved-trip-actions {
-    flex-direction: column;
   }
   .app-footer {
     flex-direction: column;
@@ -2926,15 +2908,12 @@ input[type="checkbox"] {
     min-height: 38px;
   }
   .saved-trip {
-    padding: 16px;
-    gap: 12px;
+    min-height: 104px;
+    padding: 16px 12px;
+    gap: 8px;
     align-items: flex-start;
   }
   .destination-tile {
-    width: 60px;
-    height: 70px;
-  }
-  .destination-tile span {
     display: none;
   }
   .saved-trip-title {
@@ -2946,17 +2925,6 @@ input[type="checkbox"] {
   }
   .saved-trip-meta span:first-child {
     flex-basis: 100%;
-  }
-  .saved-trip-actions {
-    margin: -5px -6px 0 0;
-  }
-  .account-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-    padding: 16px;
-  }
-  .account-username-controls {
-    flex-wrap: wrap;
   }
   .account-trips .page-heading h2 {
     font-size: 25px;

@@ -14,9 +14,11 @@ async function register(context: BrowserContext, username = unique()) {
   expect(response.ok()).toBeTruthy();
   return (await response.json()).profile as { uid: string; username: string };
 }
-async function saveFixture(context: BrowserContext) {
+async function saveFixture(context: BrowserContext, title?: string) {
+  const itinerary = makeDemoTrip(defaultTripInput())!;
+  if (title) itinerary.title = title;
   const response = await context.request.post("/api/plans", {
-    data: { itinerary: makeDemoTrip(defaultTripInput()), mutationId: randomUUID() },
+    data: { itinerary, mutationId: randomUUID() },
   });
   expect(response.ok()).toBeTruthy();
   return (await response.json()).plan as Plan;
@@ -1203,9 +1205,7 @@ test("guest registration saves the same draft and renders an initial avatar", as
   await expect(page.getByLabel(`Account: ${username}`, { exact: true })).toContainText("T");
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "My trips", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "Lisbon, at your pace", exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Lisbon", exact: true })).toBeVisible();
   await expect(page.locator('input[type="file"]')).toHaveCount(0);
 });
 test("account registration and sign-in survive reopening and recover from incorrect credentials", async ({
@@ -1312,6 +1312,45 @@ test("sharing, live collaboration, guest viewing, and revocation work together",
   } finally {
     await Promise.all([owner.close(), editor.close(), guest.close()]);
   }
+});
+test("Profile and My trips share the order of individually sortable trip cards", async ({
+  page,
+  context,
+}) => {
+  await register(context);
+  await saveFixture(context);
+  await saveFixture(context, "Weekend trip");
+  await saveFixture(context, "Summer notes");
+  await page.goto("/account");
+  const list = page.getByRole("list", { name: "Trip list", exact: true });
+  const headings = list.getByRole("heading");
+  await expect(headings).toHaveCount(3);
+  await expect(list.getByText("Your trip", { exact: true })).toHaveCount(0);
+  await expect(list.getByRole("heading", { name: "Lisbon", exact: true })).toBeVisible();
+  const [first, second, third] = await headings.allTextContents();
+
+  const grip = list.getByRole("button", { name: `Reorder ${third}`, exact: true });
+  const cardY = () =>
+    grip.evaluate(
+      (element) =>
+        element.closest("li")!.getBoundingClientRect().top -
+        element.closest("ul")!.getBoundingClientRect().top,
+    );
+  const beforeDrag = await cardY();
+  await grip.press("Space");
+  await expect(grip).toHaveAttribute("aria-pressed", "true");
+  await grip.press("ArrowUp");
+  await expect.poll(cardY).toBeLessThan(beforeDrag);
+  await grip.press("Space");
+  await expect(headings).toHaveText([first, third, second]);
+
+  await page.goto("/trips");
+  await expect(headings).toHaveText([first, third, second]);
+  await list.getByRole("button", { name: `Options for ${third}`, exact: true }).click();
+  await page.getByRole("menuitem", { name: "Move up", exact: true }).click();
+  await expect(headings).toHaveText([third, first, second]);
+  await page.reload();
+  await expect(headings).toHaveText([third, first, second]);
 });
 test("a saved trip shows the day date in navigation without repeating it in the schedule", async ({
   page,
@@ -1567,42 +1606,72 @@ test("reported price ranges show group costs, persist through edits, and allow f
   await expect(first).toContainText("$50.00 · group of 2");
   expect(consoleErrors).toEqual([]);
 });
-test("account changes update the initial avatar and verify the current password", async ({
+test("Profile edits the username and confirms password changes in a dialog", async ({
   page,
   context,
 }) => {
-  await register(context);
+  const profile = await register(context);
   await page.goto("/account");
   await expect(page.getByRole("heading", { name: "Profile", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Saved trips", level: 2 })).toBeVisible();
   await expect(page.getByText("No saved trips yet.", { exact: true })).toBeVisible();
-  await expect(
-    page.getByRole("region", { name: "Account settings" }).locator(".account-row"),
-  ).toHaveCount(3);
+  const settings = page.getByRole("region", { name: "Account settings" });
+  await expect(settings.getByLabel("Username", { exact: true })).toHaveCount(0);
+  await settings
+    .getByRole("button", { name: `Edit username: ${profile.username}`, exact: true })
+    .click();
   const username = `amber_${randomUUID().slice(0, 8)}`;
-  await page.getByLabel("Username", { exact: true }).fill(username);
-  await page.getByRole("button", { name: "Save username", exact: true }).click();
+  const usernameInput = settings.getByLabel("Username", { exact: true });
+  await expect(usernameInput).toBeFocused();
+  await usernameInput.fill("UnsavedName");
+  await usernameInput.press("Escape");
+  const originalEdit = settings.getByRole("button", {
+    name: `Edit username: ${profile.username}`,
+    exact: true,
+  });
+  await expect(originalEdit).toBeFocused();
+  await originalEdit.click();
+  await usernameInput.fill(username);
+  await usernameInput.press("Enter");
   await expect(page.getByLabel(`Account: ${username}`, { exact: true })).toContainText("A");
+  await expect(
+    settings.getByRole("button", { name: `Edit username: ${username}`, exact: true }),
+  ).toBeFocused();
   await expect(page.locator('input[type="file"]')).toHaveCount(0);
-  const passwordForm = page.getByRole("form", { name: "Password", exact: true });
-  const currentPassword = passwordForm.getByLabel("Current password", { exact: true });
-  const newPassword = passwordForm.getByLabel("New password", { exact: true });
-  await expect(page.getByRole("button", { name: "Change password", exact: true })).toHaveCount(0);
-  await expect(currentPassword).toBeVisible();
-  await expect(newPassword).toBeVisible();
+
+  const trigger = settings.getByRole("button", { name: "Change password", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Change password", exact: true });
+  const currentPassword = dialog.getByLabel("Current password", { exact: true });
+  const newPassword = dialog.getByLabel("New password", { exact: true });
+  const confirmPassword = dialog.getByLabel("Confirm password", { exact: true });
+  const confirm = dialog.getByRole("button", { name: "Confirm", exact: true });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(dialog).toHaveCount(0);
+  await trigger.click();
+  await expect(confirmPassword).toBeVisible();
+  await confirmPassword.fill("Unsaved-confirmation");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await expect(confirmPassword).toHaveValue("");
+
   await currentPassword.fill("wrong-password");
   await newPassword.fill("Updated-disposable-12345");
-  await page.getByRole("button", { name: "Save password", exact: true }).click();
+  await confirmPassword.fill("Different-disposable-12345");
+  await confirm.click();
+  await expect(dialog.getByText("The new passwords don’t match.", { exact: true })).toBeVisible();
+  await expect(confirmPassword).toBeFocused();
+  await confirmPassword.fill("Updated-disposable-12345");
+  await confirm.click();
   await expect(
-    page.getByRole("alert").filter({ hasText: "current password doesn't match" }),
+    dialog.getByRole("alert").filter({ hasText: "current password doesn't match" }),
   ).toBeVisible();
   await currentPassword.fill("Disposable-test-12345");
-  await page.getByRole("button", { name: "Save password", exact: true }).click();
+  await confirm.click();
   await expect(page.getByText("Password changed.", { exact: true })).toBeVisible();
-  await expect(currentPassword).toHaveValue("");
-  await expect(newPassword).toHaveValue("");
+  await expect(dialog).toHaveCount(0);
 });
 
 test("Google stops keep canonical identity, attribution and reference-only draft recovery", async ({
