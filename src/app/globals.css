@@ -1384,11 +1384,6 @@ input[type="checkbox"] {
   margin: 0;
   font-size: 22px;
 }
-.day-date {
-  color: var(--muted);
-  font-size: 12px;
-  margin-bottom: 5px;
-}
 .timeline-list {
   list-style: none;
   margin: 0;

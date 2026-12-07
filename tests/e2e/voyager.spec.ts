@@ -2,7 +2,7 @@ import { test, expect, type Page, type BrowserContext } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { randomUUID } from "node:crypto";
 import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
-import { clock, minutes, toItinerary } from "../../src/lib/domain/itinerary";
+import { clock, localDate, minutes, toItinerary } from "../../src/lib/domain/itinerary";
 import { dateAfter, localToday } from "../../src/lib/domain/planning";
 import { type Itinerary, type Plan } from "../../src/lib/domain/schema";
 
@@ -1312,6 +1312,23 @@ test("sharing, live collaboration, guest viewing, and revocation work together",
   } finally {
     await Promise.all([owner.close(), editor.close(), guest.close()]);
   }
+});
+test("a saved trip shows the day date in navigation without repeating it in the schedule", async ({
+  page,
+  context,
+}) => {
+  await register(context);
+  const plan = await saveFixture(context);
+  await page.goto(`/trips/${plan.id}`);
+  const day = plan.days[2];
+  const shortDate = localDate(day.date, { weekday: "short", month: "short", day: "numeric" });
+  const longDate = localDate(day.date, { weekday: "long", month: "short", day: "numeric" });
+  const tab = page.getByRole("button", { name: `Day 3 ${shortDate}`, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-pressed", "true");
+  const schedule = page.getByRole("region", { name: day.title, exact: true });
+  await expect(schedule.getByRole("heading", { name: day.title, exact: true })).toBeVisible();
+  await expect(schedule.getByText(longDate, { exact: true })).toHaveCount(0);
 });
 test("a lost save response can be retried without duplicating the edit", async ({
   page,
