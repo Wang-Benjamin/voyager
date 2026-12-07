@@ -8,11 +8,19 @@ import { type Itinerary, type Plan } from "../../src/lib/domain/schema";
 
 const unique = () => `Traveler_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
 async function register(context: BrowserContext, username = unique()) {
+  // Each synthetic account gets a distinct client address so fixture setup does not
+  // spend the shared browser sign-in rate limit used by the real auth flows.
+  const client = randomUUID().replaceAll("-", "").slice(0, 24).match(/.{4}/g)!.join(":");
   const response = await context.request.post("/api/auth", {
+    headers: { "X-Forwarded-For": `2001:db8:${client}` },
     data: { username, email: `${username}@example.test`, password: "Disposable-test-12345" },
   });
-  expect(response.ok()).toBeTruthy();
-  return (await response.json()).profile as { uid: string; username: string };
+  const body = await response.json();
+  expect(
+    response.ok(),
+    `Demo registration returned ${response.status()} ${body.error?.code ?? ""}`,
+  ).toBeTruthy();
+  return body.profile as { uid: string; username: string };
 }
 async function saveFixture(context: BrowserContext, title?: string) {
   const itinerary = makeDemoTrip(defaultTripInput())!;
@@ -31,9 +39,13 @@ async function fillTrip(page: Page) {
   await page.getByLabel("Start date", { exact: true }).fill(start);
   await page.getByLabel("End date", { exact: true }).fill(dateAfter(start, 2));
 }
-async function sample(page: Page) {
+async function sample(page: Page, currency?: Itinerary["input"]["currency"]) {
   await page.goto("/");
   await fillTrip(page);
+  if (currency) {
+    await page.getByRole("combobox", { name: "Currency", exact: true }).click();
+    await page.getByRole("option", { name: currency, exact: true }).click();
+  }
   await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Lisbon, at your pace", exact: true }),
@@ -680,7 +692,8 @@ test("two coffee requests apply and undo removes only the second cafe", async ({
 test("reviews cheaper options from the shortcut or manual input, then applies and undoes the swap", async ({
   page,
 }) => {
-  await sample(page);
+  // Lisbon's demo prices are in EUR. A USD trip has no comparable estimates.
+  await sample(page, "EUR");
   const stops = page.locator(".timeline-item");
   const original = await stops.allTextContents();
   const dialog = page.getByRole("dialog");
