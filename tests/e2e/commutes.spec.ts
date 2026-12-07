@@ -4,6 +4,7 @@ import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
 import { dayCommutes, setTransferMode } from "../../src/lib/domain/commute";
 import { rescheduleCommutes } from "../../src/lib/domain/commute-schedule";
 import type { Itinerary, Plan } from "../../src/lib/domain/schema";
+import { moveActivity } from "./move-activity";
 
 async function openDraft(page: Page, trip: Itinerary) {
   await page.addInitScript((value) => {
@@ -152,8 +153,7 @@ test("reordering drops modes for broken adjacent pairs and retains an unchanged 
     if (new URL(request.url()).pathname === "/api/routes") routeRequests.push(request.url());
   });
   await openDraft(page, trip);
-  await page.getByRole("button", { name: `Options for ${first.name}`, exact: true }).click();
-  await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
+  await moveActivity(page, first.name, "ArrowDown");
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(second.name);
   await expect(
     page.getByRole("combobox", {

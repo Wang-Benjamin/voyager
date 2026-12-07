@@ -23,8 +23,6 @@ import {
   Clock3,
   Pencil,
   MoreHorizontal,
-  ArrowUp,
-  ArrowDown,
   Trash2,
   RefreshCw,
   MapPin,
@@ -128,22 +126,6 @@ function ActivityRow({ activity, index, ...props }: Props & { activity: Activity
                     >
                       <Pencil size={15} />
                       Edit or move
-                    </Dropdown.Item>
-                    <Dropdown.Item
-                      className="dropdown-item"
-                      disabled={index === 0}
-                      onSelect={() => props.onReorder(index, index - 1)}
-                    >
-                      <ArrowUp size={15} />
-                      Move up
-                    </Dropdown.Item>
-                    <Dropdown.Item
-                      className="dropdown-item"
-                      disabled={index === props.day.activities.length - 1}
-                      onSelect={() => props.onReorder(index, index + 1)}
-                    >
-                      <ArrowDown size={15} />
-                      Move down
                     </Dropdown.Item>
                     <Dropdown.Item
                       className="dropdown-item"

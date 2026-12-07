@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { ActivityDetails } from "@/components/activity-details";
-import { activityCostLabel } from "@/lib/domain/itinerary";
 import { defaultTripInput, demoCandidates, makeDemoTrip } from "@/lib/domain/demo";
 import { itinerarySchema, type Activity, type PriceEstimate } from "@/lib/domain/schema";
 import type { PlaceDetails } from "@/lib/server/google";
@@ -48,34 +47,21 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe("saved activity alternatives", () => {
-  it("shows distinct saved choices with reasons, sample costs and Maps links", async () => {
+describe("activity details", () => {
+  it("shows only the current place and does not expose saved alternatives or a picker button", async () => {
     const { trip, activity } = fixture();
-    render(<ActivityDetails activity={activity} trip={trip} onClose={vi.fn()} />);
-    const section = screen.getByRole("region", { name: "Alternatives" });
-    const choices = within(section).getAllByRole("listitem");
-    expect(choices).toHaveLength(activity.alternatives!.length);
-    activity.alternatives!.forEach((alternative, index) => {
-      expect(within(choices[index]).getByText(alternative.name, { exact: true })).toBeTruthy();
+    render(<ActivityDetails activity={activity} trip={trip} onClose={vi.fn()} onEdit={vi.fn()} />);
+    expect(screen.getByRole("dialog", { name: activity.name })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Alternatives" })).toBeNull();
+    activity.alternatives!.forEach((alternative) => {
+      expect(screen.queryByText(alternative.name, { exact: true })).toBeNull();
+      expect(screen.queryByText(alternative.recommendationReason, { exact: true })).toBeNull();
       expect(
-        within(choices[index]).getByText(alternative.recommendationReason, { exact: true }),
-      ).toBeTruthy();
-      expect(
-        within(choices[index]).getByText(
-          activityCostLabel(alternative, trip.input.travelers, trip.input.currency),
-          { exact: true },
-        ),
-      ).toBeTruthy();
-      const link = within(choices[index]).getByRole("link", {
-        name: `Search for ${alternative.name} in Google Maps`,
-      });
-      expect(new URL(link.getAttribute("href")!).searchParams.get("query")).toContain(
-        alternative.name,
-      );
-      expect(within(choices[index]).getByText(/Sample estimate/)).toBeTruthy();
+        screen.queryByRole("link", { name: `Search for ${alternative.name} in Google Maps` }),
+      ).toBeNull();
     });
-    expect(within(section).queryByRole("button")).toBeNull();
-    expect(within(section).queryByText(/AI estimate/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /alternative/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit activity" })).toBeTruthy();
     await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
     expect(mocks.api.mock.calls[0][0]).toBe("places/details");
   });
@@ -89,7 +75,7 @@ describe("saved activity alternatives", () => {
     await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
   });
 
-  it("explains the selected AI price scope, unit basis and estimate date", async () => {
+  it("explains the selected estimate scope, unit basis and date without an AI label", async () => {
     const { trip, activity } = fixture();
     trip.input.currency = "USD";
     const aiPriced = {
@@ -102,8 +88,9 @@ describe("saved activity alternatives", () => {
     };
     render(<ActivityDetails activity={aiPriced} trip={trip} onClose={vi.fn()} />);
     expect(
-      screen.getByText(/USD per group\. Rough AI estimate for Lisbon and this activity category/),
+      screen.getByText(/USD per group\. Rough estimate for Lisbon and this activity category/),
     ).toBeTruthy();
+    expect(screen.queryByText(/AI estimate/)).toBeNull();
     expect(screen.getByText(/generated Dec 7, 2026/)).toBeTruthy();
     expect(screen.getByText(/Check the venue's current prices before booking/)).toBeTruthy();
     await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
@@ -119,12 +106,12 @@ describe("saved activity alternatives", () => {
       priceEstimate: estimate,
     };
     render(<ActivityDetails activity={priced} trip={trip} onClose={vi.fn()} />);
-    expect(screen.queryByText(/Rough AI estimate for/)).toBeNull();
+    expect(screen.queryByText(/Rough estimate for/)).toBeNull();
     expect(screen.getByText("$84.00 · group of 2", { exact: true })).toBeTruthy();
     await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
   });
 
-  it("explains AI prices for alternatives without adding their costs to the main stop", async () => {
+  it("keeps stored alternative prices and their estimate explanations out of the details view", async () => {
     const { trip, activity } = fixture();
     const alternative = {
       ...activity.alternatives![0],
@@ -141,9 +128,10 @@ describe("saved activity alternatives", () => {
         onClose={vi.fn()}
       />,
     );
-    const section = screen.getByRole("region", { name: "Alternatives" });
-    expect(within(section).getByText(/USD per person\. Rough AI estimate for Lisbon/)).toBeTruthy();
-    expect(within(section).getByText(/Only one matching option was available/)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Alternatives" })).toBeNull();
+    expect(screen.queryByText(alternative.name, { exact: true })).toBeNull();
+    expect(screen.queryByText(/USD per person\. Rough estimate for Lisbon/)).toBeNull();
+    expect(screen.queryByText(/Only one matching option/)).toBeNull();
     await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
   });
 
@@ -174,16 +162,16 @@ describe("saved activity alternatives", () => {
     render(<ActivityDetails activity={stored} trip={trip} onClose={vi.fn()} />);
     expect(screen.getByRole("dialog", { name: "Saved place" })).toBeTruthy();
     expect(screen.getByText(/Refreshing this saved Google Maps place/)).toBeTruthy();
-    expect(screen.getByText("Saved alternative 1", { exact: true })).toBeTruthy();
+    expect(screen.queryByText("Saved alternative 1", { exact: true })).toBeNull();
     expect(screen.queryByText("Saved Google place", { exact: true })).toBeNull();
-    const link = screen.getByRole("link", { name: "Open Saved alternative 1 in Google Maps" });
+    const link = screen.getByRole("link", { name: "Open saved place in Google Maps" });
     expect(new URL(link.getAttribute("href")!).searchParams.get("query_place_id")).toBe(
-      "saved_alternative",
+      "saved_main",
     );
     await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
   });
 
-  it("keeps stored choices readable when refreshing the main place fails", async () => {
+  it("keeps the current reference readable without exposing alternatives when refresh fails", async () => {
     mocks.api.mockRejectedValue(
       new ApiError("Place service is unavailable.", "PROVIDER_SETUP", 503, {}, false),
     );
@@ -196,7 +184,7 @@ describe("saved activity alternatives", () => {
     };
     render(<ActivityDetails activity={stored} trip={trip} onClose={vi.fn()} />);
     await screen.findByText(/This saved place's current details are unavailable/);
-    expect(screen.getByRole("region", { name: "Alternatives" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Alternatives" })).toBeNull();
     expect(screen.getByRole("link", { name: "Open saved place in Google Maps" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });

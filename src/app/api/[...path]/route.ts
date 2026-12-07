@@ -290,7 +290,12 @@ async function dispatch(
     await consumeQuota(`save_${user.uid}`, 20, "minute");
     return Response.json(
       {
-        plan: await refreshGooglePlaces(await createPlan(input.itinerary, user, input.mutationId)),
+        plan: await refreshGooglePlaces(
+          await createPlan(input.itinerary, user, input.mutationId, {
+            signal: request.signal,
+            requestId,
+          }),
+        ),
       },
       { status: 201 },
     );
@@ -311,7 +316,17 @@ async function dispatch(
         .parse(await body(request));
       return Response.json({
         plan: await refreshGooglePlaces(
-          await updatePlan(planId, input.itinerary, user, input.expectedRevision, input.mutationId),
+          await updatePlan(
+            planId,
+            input.itinerary,
+            user,
+            input.expectedRevision,
+            input.mutationId,
+            {
+              signal: request.signal,
+              requestId,
+            },
+          ),
         ),
       });
     }

@@ -9,6 +9,7 @@ import {
   type TripInput,
   type Warning,
   type TripDay,
+  type PriceEstimate,
 } from "./schema";
 import { estimateCommute, transferModeFor, COMMUTE_HEURISTICS } from "./commute";
 
@@ -49,6 +50,10 @@ export type ActivityPrice = Pick<
 >;
 export type ActivityPriceSource = "user" | "source" | "ai" | "estimated" | "unknown";
 
+export function estimateAmount(estimate: Pick<PriceEstimate, "min" | "max">): number {
+  return Math.round((estimate.min + estimate.max) / 2);
+}
+
 export function activityPriceSource(activity: ActivityPrice): ActivityPriceSource {
   if (activity.costStatus === "user" && activity.cost != null) return "user";
   if (activity.costRange || activity.priceLevel === "PRICE_LEVEL_FREE") return "source";
@@ -82,7 +87,8 @@ export function activityCostRange(activity: ActivityPrice, travelers: number, cu
     return { min: 0, max: 0, currency };
   if (source === "ai") {
     const estimate = activity.priceEstimate!;
-    return { min: estimate.min * factor, max: estimate.max * factor, currency: estimate.currency };
+    const amount = estimateAmount(estimate) * factor;
+    return { min: amount, max: amount, currency: estimate.currency };
   }
   if (activity.cost != null)
     return { min: activity.cost * factor, max: activity.cost * factor, currency };
@@ -112,7 +118,7 @@ export function activityCostLabel(activity: ActivityPrice, travelers: number, cu
   if (range.min === 0 && range.max === 0 && source !== "ai") return "Free";
   const estimateLabel =
     source === "ai"
-      ? " AI estimate"
+      ? " estimate"
       : source === "estimated" || (source === "source" && activity.costRange)
         ? " est."
         : "";

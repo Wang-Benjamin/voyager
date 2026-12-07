@@ -1118,11 +1118,6 @@ export function TripWorkspace({
           activity={detail}
           trip={trip}
           onClose={() => setDetail(null)}
-          onChooseAlternative={
-            editable && !locked && !detail.keepPlaceAndTime
-              ? () => chooseAlternative(detail)
-              : undefined
-          }
           onEdit={
             editable && !locked
               ? () => {

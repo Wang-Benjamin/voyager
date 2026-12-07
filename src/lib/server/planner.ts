@@ -47,7 +47,8 @@ import { retryRateLimit } from "./rate-limit-retry";
 import { planningModels, coolDownModel } from "./planning-models";
 import { basicPlan } from "./basic-planner";
 import { fitPlaceSchedule } from "./place-schedule";
-import { activityRecommendations, generatedPriceEstimate } from "./activity-recommendations";
+import { activityRecommendations } from "./activity-recommendations";
+import { enrichMissingPrices } from "./price-estimates";
 import {
   coffeeGoal,
   replaceCoffeeGoal,
@@ -74,6 +75,7 @@ type GenerationOptions = {
   signal?: AbortSignal;
   requestId?: string;
   privateValues?: string[];
+  deadlineAt?: number;
 };
 class InvalidModelOutput extends Error {}
 type Completion = { choices?: { message?: { content?: string | null } }[]; model?: string };
@@ -495,14 +497,9 @@ function activityFromPlace(
   candidate: PlaceCandidate,
   item: Pick<
     ModelOutput["days"][number]["activities"][number],
-    "description" | "startTime" | "duration" | "cost" | "costBasis" | "estimate"
+    "description" | "startTime" | "duration" | "cost" | "costBasis"
   >,
-  input?: TripInput,
-  estimatedAt = new Date().toISOString(),
 ): Activity {
-  const priceEstimate = input
-    ? generatedPriceEstimate(candidate, item.estimate, input, estimatedAt)
-    : undefined;
   const pricing = placePricing(candidate);
   const useSourcePrice =
     candidate.source.provider === "google" || pricing.cost !== null || Boolean(pricing.costRange);
@@ -525,7 +522,6 @@ function activityFromPlace(
     openingHours: candidate.openingHours,
     hours: candidate.hours,
     sources: [candidate.source],
-    ...(priceEstimate ? { priceEstimate, costStatus: "estimated" as const } : {}),
   };
 }
 function hydrate(
@@ -539,7 +535,6 @@ function hydrate(
   const scheduledIds = new Set(
     output.days.flatMap((day) => day.activities.map((item) => item.candidateId)),
   );
-  const estimatedAt = new Date().toISOString();
   const days = output.days.map((day) => ({
     id: existing?.days.find((old) => old.date === day.date)?.id ?? crypto.randomUUID(),
     date: day.date,
@@ -547,7 +542,7 @@ function hydrate(
     activities: fitPlaceSchedule(
       day.activities.map((item) => {
         const candidate = byId.get(item.candidateId)!;
-        return activityFromPlace(candidate, item, input, estimatedAt);
+        return activityFromPlace(candidate, item);
       }),
       day.date,
       input,
@@ -559,8 +554,6 @@ function hydrate(
         candidates,
         scheduledIds,
         day.date,
-        input,
-        estimatedAt,
       ),
     })),
   }));
@@ -657,7 +650,7 @@ async function buildTrip(input: TripInput, options: GenerationOptions = {}): Pro
     else limitations.push(note);
   }
   const now = new Date().toISOString();
-  return itinerarySchema.parse({
+  const itinerary = itinerarySchema.parse({
     id: crypto.randomUUID(),
     title: `${input.destination.split(",")[0]}, at your pace`,
     input,
@@ -672,6 +665,12 @@ async function buildTrip(input: TripInput, options: GenerationOptions = {}): Pro
     revision: 0,
     createdAt: now,
     updatedAt: now,
+  });
+  return enrichMissingPrices(itinerary, {
+    ...options,
+    timeBudgetMs: options.deadlineAt
+      ? Math.max(1, options.deadlineAt - performance.now() - 1500)
+      : undefined,
   });
 }
 export async function generateTrip(
@@ -690,6 +689,7 @@ export async function generateTrip(
       ...options,
       signal,
       requestId,
+      deadlineAt: started + 115000,
       onProgress(next) {
         const now = performance.now();
         stages[stage] += now - stageStarted;

@@ -217,8 +217,8 @@ export function AlternativePicker({
                     ) : null}
                     {activityPriceSource(alternative) === "ai" ? (
                       <p className="field-hint">
-                        Rough AI estimate based on the city and activity category. Verify current
-                        venue prices.
+                        Rough estimate based on the city and activity category. Verify current venue
+                        prices.
                       </p>
                     ) : null}
                     {unavailable ? (

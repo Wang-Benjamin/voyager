@@ -5,6 +5,7 @@ import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
 import { clock, minutes, toItinerary } from "../../src/lib/domain/itinerary";
 import { dateAfter, localToday } from "../../src/lib/domain/planning";
 import { type Itinerary, type Plan } from "../../src/lib/domain/schema";
+import { moveActivity } from "./move-activity";
 
 const unique = () => `Traveler_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
 let fixtureRegistrationClient = 0;
@@ -1415,7 +1416,6 @@ test("keyboard controls and dialog focus restore correctly", async ({ page }) =>
 test("valid reorders apply immediately and estimate travel without route, place or AI lookups", async ({
   page,
 }) => {
-  await page.clock.install();
   const routeOrders: string[][] = [];
   page.on("request", (request) => {
     if (new URL(request.url()).pathname === "/api/routes") {
@@ -1430,24 +1430,22 @@ test("valid reorders apply immediately and estimate travel without route, place 
   page.on("request", (request) => {
     if (/\/api\/(places\/|planner\/)/.test(request.url())) lookups.push(request.url());
   });
-  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
+  await moveActivity(page, "Pastéis de Belém", "ArrowDown");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Jerónimos Monastery",
   );
   await expect(page.locator(".timeline-item .activity-time").first()).toHaveText("09:00");
   // Sorting uses local transfer estimates without a debounced provider request.
-  await page.clock.runFor(500);
+  await page.waitForTimeout(500);
   await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
   expect(routeOrders).toEqual([]);
-  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Move up", exact: true }).click();
+  await moveActivity(page, "Pastéis de Belém", "ArrowUp");
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Pastéis de Belém",
   );
   // Returning to the original order also stays local.
-  await page.clock.runFor(500);
+  await page.waitForTimeout(500);
   await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
   expect(routeOrders).toEqual([]);
   expect(lookups).toEqual([]);
@@ -1471,8 +1469,7 @@ test("reorders warn only about scheduling conflicts and preserve the current ord
     });
   });
   await sample(page);
-  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
+  await moveActivity(page, "Pastéis de Belém", "ArrowDown");
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("Jerónimos Monastery is closed at 09:00");
   await expect(dialog).not.toContainText("no cost estimate");
@@ -1483,8 +1480,7 @@ test("reorders warn only about scheduling conflicts and preserve the current ord
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Pastéis de Belém",
   );
-  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
+  await moveActivity(page, "Pastéis de Belém", "ArrowDown");
   await page.getByRole("button", { name: "Apply changes", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(

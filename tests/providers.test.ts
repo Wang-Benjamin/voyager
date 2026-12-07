@@ -2,15 +2,17 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { defaultTripInput, makeDemoTrip, demoCandidates } from "@/lib/domain/demo";
 import { tripDates } from "@/lib/domain/schema";
 import { dateAfter } from "@/lib/domain/planning";
-import { activityCostLabel, totals, toMinor } from "@/lib/domain/itinerary";
+import { activityCostLabel, toMinor } from "@/lib/domain/itinerary";
 import { generateTrip, reviseTrip } from "@/lib/server/planner";
 import { googleDetails } from "@/lib/server/google";
 import { retrievePlaces } from "@/lib/server/places";
 import { consumePlanningQuota, consumeQuota } from "@/lib/server/quotas";
 import { AppError } from "@/lib/server/errors";
 import { planningModels, coolDownModel } from "@/lib/server/planning-models";
+import { enrichMissingPrices } from "@/lib/server/price-estimates";
 
 vi.mock("@/lib/server/places", () => ({ retrievePlaces: vi.fn() }));
+vi.mock("@/lib/server/price-estimates", () => ({ enrichMissingPrices: vi.fn() }));
 vi.mock("@/lib/server/quotas", () => ({ consumeQuota: vi.fn(), consumePlanningQuota: vi.fn() }));
 vi.mock("@/lib/server/planning-models", () => ({
   planningModels: vi.fn(),
@@ -29,6 +31,9 @@ beforeEach(() => {
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
+  vi.mocked(enrichMissingPrices)
+    .mockReset()
+    .mockImplementation(async (trip) => trip);
   vi.mocked(consumePlanningQuota).mockReset().mockResolvedValue(undefined);
   vi.mocked(planningModels)
     .mockReset()
@@ -147,7 +152,7 @@ describe("bounded LLM inference", () => {
       ),
     ).toBe(true);
   });
-  it("generates primary stops, ranked alternatives and missing-price allowances in the same model request", async () => {
+  it("finalizes the primary stops and all alternatives before the separate price pass", async () => {
     const input = defaultTripInput();
     const original = demoCandidates("Lisbon")!;
     const candidates = Array.from({ length: 4 }, (_, index) => ({
@@ -177,11 +182,9 @@ describe("bounded LLM inference", () => {
           ...day,
           activities: day.activities.map((activity) => ({
             ...activity,
-            estimate: { min: 800, max: 1400, basis: "person" },
             alternatives: ["p2", "p3", "p4"].map((candidateId) => ({
               candidateId,
               reason: "Another cultural visit for this day.",
-              estimate: { min: 400, max: 900, basis: "person" },
             })),
           })),
         })),
@@ -193,29 +196,24 @@ describe("bounded LLM inference", () => {
     const activity = result.days[0].activities[0];
     expect(activity).toMatchObject({
       placeId: "verified-0",
-      priceEstimate: {
-        min: 800,
-        max: 1400,
-        currency: input.currency,
-        method: "ai",
-        scope: "city-category",
-      },
     });
     expect(activity.alternatives?.map((alternative) => alternative.placeId)).toEqual([
       "verified-1",
       "verified-2",
       "verified-3",
     ]);
-    expect(activity.alternatives?.[0].priceEstimate).toMatchObject({ min: 400, max: 900 });
+    expect(activity.alternatives?.[0].priceEstimate).toBeUndefined();
     expect(activity.alternatives?.[2].priceEstimate).toBeUndefined();
     expect(activity.alternatives?.[2].costRange).toMatchObject({ min: 2000, max: 3000 });
-    expect(activityCostLabel(activity, input.travelers, input.currency)).toContain("AI estimate");
-    expect(totals(result).total).toBe(800 * input.travelers * result.days.length);
+    expect(enrichMissingPrices).toHaveBeenCalledOnce();
+    const finalized = vi.mocked(enrichMissingPrices).mock.calls[0][0];
+    expect(finalized.days[0].activities[0].alternatives).toHaveLength(3);
     const request = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
     expect(JSON.stringify(request.messages)).not.toContain("Verified venue");
     const fields =
       request.response_format.json_schema.schema.properties.days.items.properties.activities.items;
-    expect(fields.required).toEqual(expect.arrayContaining(["alternatives", "estimate"]));
+    expect(fields.required).toContain("alternatives");
+    expect(fields.properties).not.toHaveProperty("estimate");
   });
   it("attaches already retrieved Google price ranges without another provider or model call", async () => {
     const original = demoCandidates("Lisbon")!;

@@ -266,4 +266,27 @@ describe("single-stop alternative picker", () => {
     expect(screen.queryByText("Saved Google place", { exact: true })).toBeNull();
     expect(network).not.toHaveBeenCalled();
   });
+
+  it("shows a single estimate without an AI label while preserving the pricing metadata", () => {
+    const { props, current } = fixture();
+    const option = current.alternatives![0];
+    option.cost = null;
+    option.costRange = null;
+    option.costStatus = "unknown";
+    option.priceEstimate = {
+      min: 500,
+      max: 1000,
+      currency: "EUR",
+      basis: "person",
+      estimatedAt: "2026-12-07T00:00:00Z",
+      method: "ai",
+      scope: "city-category",
+    };
+    render(<AlternativePicker {...props} />);
+    expect(screen.getByText("€15.00 estimate · group of 2", { exact: true })).toBeTruthy();
+    expect(screen.getByText(/Rough estimate based on the city and activity category/)).toBeTruthy();
+    expect(screen.queryByText(/\bAI\b/)).toBeNull();
+    expect(option.priceEstimate).toMatchObject({ min: 500, max: 1000, method: "ai" });
+    expect(network).not.toHaveBeenCalled();
+  });
 });

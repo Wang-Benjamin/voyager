@@ -167,9 +167,9 @@ describe("previewing a retrieved alternative", () => {
     });
     expect(activity.costRange).toBeUndefined();
     expect(activity.priceLevel).toBeUndefined();
-    expect(activityCostLabel(activity, 2, "USD")).toBe("$20.00–$30.00 AI estimate · group of 2");
-    expect(totals(result).total).toBe(2500 * 4 + 2000);
-    expect(totals(result).totalMax).toBe(2500 * 4 + 3000);
+    expect(activityCostLabel(activity, 2, "USD")).toBe("$25.00 estimate · group of 2");
+    expect(totals(result).total).toBe(2500 * 4 + 2500);
+    expect(totals(result).totalMax).toBe(2500 * 4 + 2500);
   });
 
   it("delays inbound and downstream visits using new local distances without bringing existing gaps forward", () => {

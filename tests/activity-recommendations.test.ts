@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  activityRecommendations,
-  generatedPriceEstimate,
-} from "@/lib/server/activity-recommendations";
+import { activityRecommendations } from "@/lib/server/activity-recommendations";
 import { defaultTripInput, makeDemoTrip } from "@/lib/domain/demo";
 import type { PlaceCandidate } from "@/lib/domain/schema";
 
@@ -29,26 +26,6 @@ function candidate(id: string, overrides: Partial<PlaceCandidate> = {}): PlaceCa
 }
 
 describe("generated alternatives and fallback prices", () => {
-  it("keeps AI allowances independent and never substitutes them for a known source price", () => {
-    const guess = { min: 1200, max: 2400, basis: "person" as const };
-    expect(generatedPriceEstimate(candidate("a"), guess, input, at)).toEqual({
-      ...guess,
-      currency: input.currency,
-      estimatedAt: at,
-      method: "ai",
-      scope: "city-category",
-    });
-    for (const known of [
-      { priceLevel: "PRICE_LEVEL_FREE" as const },
-      { costRange: { min: 2000, max: 3000, currency: "JPY" } },
-    ])
-      expect(generatedPriceEstimate(candidate("a", known), guess, input, at)).toBeUndefined();
-    expect(generatedPriceEstimate(candidate("a"), null, input, at)).toBeUndefined();
-    expect(
-      generatedPriceEstimate(candidate("a"), { ...guess, min: 5000 }, input, at),
-    ).toBeUndefined();
-  });
-
   it("retains model-ranked options with their own prices and fills only from genuine eligible candidates", () => {
     const main = { ...activity, placeId: "main", googlePlaceId: "main" };
     const candidates = [
@@ -77,14 +54,12 @@ describe("generated alternatives and fallback prices", () => {
       candidates,
       new Set(["main", "scheduled"]),
       input.startDate,
-      input,
-      at,
     );
     expect(result.map((place) => place.placeId)).toEqual(["b", "a", "c"]);
     expect(result[0]).toMatchObject({
       recommendationReason: "A quieter option",
-      priceEstimate: { min: 500, max: 900, basis: "group", currency: input.currency },
     });
+    expect(result[0].priceEstimate).toBeUndefined();
     expect(result[1].priceEstimate).toBeUndefined();
     expect(candidates).toEqual(before);
   });
@@ -92,15 +67,7 @@ describe("generated alternatives and fallback prices", () => {
   it("returns fewer options when enough independent compatible places do not exist", () => {
     const main = { ...activity, placeId: "only", googlePlaceId: "only" };
     expect(
-      activityRecommendations(
-        main,
-        [],
-        [candidate("only")],
-        new Set(["only"]),
-        input.startDate,
-        input,
-        at,
-      ),
+      activityRecommendations(main, [], [candidate("only")], new Set(["only"]), input.startDate),
     ).toEqual([]);
   });
 });

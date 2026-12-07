@@ -82,9 +82,7 @@ describe("prompt privacy boundary", () => {
       source: { ...source.source, provider: "google" as const },
     };
     const prepared = prepareModelInput(input, [candidate], [input.startDate]);
-    expect(prepared.candidates).toEqual([
-      { id: "p1", category: candidate.category, needsPriceEstimate: true },
-    ]);
+    expect(prepared.candidates).toEqual([{ id: "p1", category: candidate.category }]);
     const text = JSON.stringify(
       planningMessages(
         input,
@@ -149,7 +147,7 @@ function generationFixture(places?: PlaceCandidate[]) {
   return { input, candidates, prepared, activity, output };
 }
 
-describe("same-response alternatives and price estimates", () => {
+describe("same-response recommendations and legacy price compatibility", () => {
   it("accepts distinct known alternatives with bounded estimates and still accepts legacy outputs", () => {
     const { prepared, activity, output } = generationFixture();
     expect(prepared.schema.parse(output).days[0].activities[0]).not.toHaveProperty("alternatives");
@@ -179,11 +177,15 @@ describe("same-response alternatives and price estimates", () => {
     ).toBe(true);
   });
 
-  it("exports a strict wire schema requiring nullable estimates and alternative arrays without weakening runtime checks", () => {
+  it("exports a strict recommendation-only wire schema while runtime checks still validate alternatives", () => {
     const { prepared, activity, output } = generationFixture();
     const wire = prepared.jsonSchema as JsonSchemaNode;
     const item = wire.properties!.days.items!.properties!.activities.items!;
-    expect(item.required).toEqual(expect.arrayContaining(["estimate", "alternatives"]));
+    expect(item.required).toContain("alternatives");
+    expect(item.properties).not.toHaveProperty("estimate");
+    const alternative = item.properties!.alternatives.items!;
+    expect(Object.keys(alternative.properties!).sort()).toEqual(["candidateId", "reason"]);
+    expect(JSON.stringify(wire)).not.toContain('"estimate"');
     const requireAllProperties = (node: JsonSchemaNode) => {
       if (node.properties) {
         expect([...(node.required ?? [])].sort()).toEqual(Object.keys(node.properties).sort());
@@ -211,6 +213,14 @@ describe("same-response alternatives and price estimates", () => {
         ],
       }).success,
     ).toBe(false);
+    expect(
+      prepared.day.safeParse({
+        ...output.days[0],
+        activities: [
+          { ...activity, alternatives: [{ candidateId: "p2", reason: "Another museum." }] },
+        ],
+      }).success,
+    ).toBe(true);
   });
 
   it.each([
@@ -311,7 +321,7 @@ describe("same-response alternatives and price estimates", () => {
     ).toBe(true);
   });
 
-  it("adds only a price-availability boolean to anonymous Google candidates", () => {
+  it("keeps Google candidates anonymous without price facts or price-generation instructions", () => {
     const { input, candidates } = generationFixture();
     const places = candidates.map((candidate, index) => ({
       ...candidate,
@@ -325,14 +335,8 @@ describe("same-response alternatives and price estimates", () => {
       ...(index === 3 ? { priceLevel: "PRICE_LEVEL_EXPENSIVE" as const } : {}),
     }));
     const prepared = prepareModelInput(input, places, [input.startDate]);
-    expect(prepared.candidates.map((candidate) => candidate.needsPriceEstimate)).toEqual([
-      true,
-      false,
-      false,
-      true,
-    ]);
     for (const candidate of prepared.candidates)
-      expect(Object.keys(candidate).sort()).toEqual(["category", "id", "needsPriceEstimate"]);
+      expect(Object.keys(candidate).sort()).toEqual(["category", "id"]);
     const messages = planningMessages(input, [input.startDate], prepared.candidates);
     const text = JSON.stringify(messages);
     for (const privateFact of [
@@ -345,10 +349,11 @@ describe("same-response alternatives and price estimates", () => {
       '"costRange"',
     ])
       expect(text).not.toContain(privateFact);
-    expect(messages[0].content).toContain("In this same response");
-    expect(messages[0].content).toContain("needsPriceEstimate true");
-    expect(messages[0].content).toContain("input.currency");
-    expect(messages[0].content).toContain("Do not infer free admission");
+    expect(messages[0].content).not.toMatch(
+      /needsPriceEstimate|include estimate|city\/category|planning range|Legacy costs are estimates/,
+    );
+    expect(messages[0].content).toContain("Keep cost null");
+    expect(messages[0].content).toContain("two or three distinct alternatives");
   });
 
   it("retains the previous revision contract, prompt and output budget", () => {
@@ -383,7 +388,7 @@ describe("same-response alternatives and price estimates", () => {
     expect(messages[0].content).not.toContain("In this same response");
   });
 
-  it("does not request an AI estimate solely because a valid source price uses another currency", () => {
+  it("does not send a price-availability flag for a valid foreign-currency source price", () => {
     const { input, candidates } = generationFixture();
     const candidate = {
       ...candidates[0],
@@ -391,9 +396,7 @@ describe("same-response alternatives and price estimates", () => {
       costRange: { min: 1000, max: 2000, currency: input.currency === "USD" ? "EUR" : "USD" },
     };
     const prepared = prepareModelInput(input, [candidate], [input.startDate]);
-    expect(prepared.candidates).toEqual([
-      { id: "p1", category: candidate.category, needsPriceEstimate: false },
-    ]);
+    expect(prepared.candidates).toEqual([{ id: "p1", category: candidate.category }]);
   });
 });
 function makePrivacyTrip(input: ReturnType<typeof defaultTripInput>) {

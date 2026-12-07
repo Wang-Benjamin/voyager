@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import Image from "next/image";
 import { Clock3, MapPin, ExternalLink, Star, Pencil } from "lucide-react";
 import { type Activity, type Itinerary } from "@/lib/domain/schema";
@@ -8,6 +8,8 @@ import {
   activityPriceBasis,
   activityPriceSource,
   durationLabel,
+  estimateAmount,
+  money,
   moneyRange,
 } from "@/lib/domain/itinerary";
 import { type PlaceDetails } from "@/lib/server/google";
@@ -55,9 +57,9 @@ function PriceEstimateNote({
   }).format(new Date(estimate.estimatedAt));
   return (
     <p className="price-estimate-note">
-      {moneyRange(estimate.min, estimate.max, estimate.currency)} {estimate.currency} per{" "}
-      {activityPriceBasis(place) === "person" ? "person" : "group"}. Rough AI estimate for {city}{" "}
-      and this activity category, generated {date}. Check the venue&apos;s current prices before
+      {money(estimateAmount(estimate), estimate.currency)} {estimate.currency} per{" "}
+      {activityPriceBasis(place) === "person" ? "person" : "group"}. Rough estimate for {city} and
+      this activity category, generated {date}. Check the venue&apos;s current prices before
       booking.
     </p>
   );
@@ -68,13 +70,11 @@ export function ActivityDetails({
   trip,
   onClose,
   onEdit,
-  onChooseAlternative,
 }: {
   activity: Activity;
   trip: Itinerary;
   onClose: () => void;
   onEdit?: () => void;
-  onChooseAlternative?: () => void;
 }) {
   const [details, setDetails] = useState<PlaceDetails | null>(null);
   const [reviews, setReviews] = useState(false);
@@ -82,7 +82,6 @@ export function ActivityDetails({
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
   const [canRetry, setCanRetry] = useState(false);
-  const alternativesHeading = useId();
   const storedReference = savedGoogleReference(activity);
   const displayName = storedReference
     ? details?.name && details.name !== "Saved Google place"
@@ -137,7 +136,7 @@ export function ActivityDetails({
         {storedReference && displayName === "Saved place" ? (
           <p className="saved-place-note">
             {loading
-              ? "Refreshing this saved Google Maps place. Your visit time and saved options are kept."
+              ? "Refreshing this saved Google Maps place. Your planned visit time is kept."
               : "This saved place's current details are unavailable. Open its Google Maps listing to verify it."}
           </p>
         ) : null}
@@ -195,69 +194,6 @@ export function ActivityDetails({
               Open saved place in Google Maps <ExternalLink size={13} />
             </a>
           </div>
-        ) : null}
-        {activity.alternatives?.length ? (
-          <section className="activity-alternatives" aria-labelledby={alternativesHeading}>
-            <h3 id={alternativesHeading}>Alternatives</h3>
-            <p className="field-hint">
-              Saved options for this stop. Review travel time and opening hours before changing your
-              plan.
-              {activity.alternatives.length === 1 ? " Only one matching option was available." : ""}
-            </p>
-            <ol className="alternative-list">
-              {activity.alternatives.map((alternative, index) => {
-                const reference = savedGoogleReference(alternative);
-                const name = reference ? `Saved alternative ${index + 1}` : alternative.name;
-                const sample = alternative.sources.some((source) => source.provider === "demo");
-                return (
-                  <li
-                    key={alternative.googlePlaceId ?? alternative.placeId}
-                    className="alternative-option"
-                  >
-                    <div className="alternative-heading">
-                      <strong>{name}</strong>
-                      <span className="alternative-cost">
-                        {activityCostLabel(alternative, trip.input.travelers, trip.input.currency)}
-                      </span>
-                    </div>
-                    <p className="alternative-reason">{alternative.recommendationReason}</p>
-                    {reference ? (
-                      <p className="field-hint">
-                        Current place details will refresh when this trip reconnects.
-                      </p>
-                    ) : alternative.address ? (
-                      <p className="alternative-address">
-                        <MapPin size={13} aria-hidden="true" />
-                        {alternative.address}
-                      </p>
-                    ) : null}
-                    <PriceEstimateNote place={alternative} city={city} />
-                    {sample ? (
-                      <p className="field-hint">
-                        Sample estimate; place details and prices are unverified.
-                      </p>
-                    ) : null}
-                    <div className="alternative-links">
-                      <a
-                        href={mapsLink(alternative)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        aria-label={`${alternative.googlePlaceId ? "Open" : "Search for"} ${name} in Google Maps`}
-                      >
-                        {alternative.googlePlaceId ? "Open in Google Maps" : "Search Google Maps"}
-                        <ExternalLink size={13} aria-hidden="true" />
-                      </a>
-                      {alternative.sources.some((source) => source.provider === "google") ? (
-                        <span className="google-attribution" translate="no">
-                          Google Maps
-                        </span>
-                      ) : null}
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
         ) : null}
         <div className="google-details">
           <h3>Place details</h3>
@@ -362,19 +298,12 @@ export function ActivityDetails({
             </>
           ) : null}
         </div>
-        {onEdit || onChooseAlternative ? (
+        {onEdit ? (
           <div className="dialog-actions">
-            {onChooseAlternative ? (
-              <Button variant="secondary" onClick={onChooseAlternative}>
-                Choose alternative
-              </Button>
-            ) : null}
-            {onEdit ? (
-              <Button variant="secondary" onClick={onEdit}>
-                <Pencil size={16} />
-                Edit activity
-              </Button>
-            ) : null}
+            <Button variant="secondary" onClick={onEdit}>
+              <Pencil size={16} />
+              Edit activity
+            </Button>
           </div>
         ) : null}
       </div>

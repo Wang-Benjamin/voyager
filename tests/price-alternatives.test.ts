@@ -17,6 +17,7 @@ import {
   activityCostRange,
   activityPriceBasis,
   activityPriceSource,
+  estimateAmount,
   totals,
 } from "@/lib/domain/itinerary";
 import { defaultTripInput, makeDemoTrip } from "@/lib/domain/demo";
@@ -167,6 +168,13 @@ describe("independent AI price estimates and nonrecursive alternatives", () => {
 });
 
 describe("price choice and budget totals", () => {
+  it("converts legacy estimate ranges to one representative amount in minor units", () => {
+    expect(estimateAmount({ min: 1200, max: 2200 })).toBe(1700);
+    expect(estimateAmount({ min: 1000, max: 1001 })).toBe(1001);
+    expect(estimateAmount({ min: 500, max: 500 })).toBe(500);
+    expect(estimateAmount({ min: 0, max: 0 })).toBe(0);
+  });
+
   it("prefers user-entered fixed cost to a source range and AI range", () => {
     const activity = {
       ...fixture().days[0].activities[0],
@@ -193,7 +201,7 @@ describe("price choice and budget totals", () => {
     expect(activityCostLabel(free, 2, "USD")).toBe("Free");
   });
 
-  it("uses AI range and its own basis when no numeric source price exists", () => {
+  it("uses one estimate amount and its own basis when no numeric source price exists", () => {
     const activity = {
       ...fixture().days[0].activities[0],
       cost: null,
@@ -204,16 +212,17 @@ describe("price choice and budget totals", () => {
     };
     expect(activityPriceSource(activity)).toBe("ai");
     expect(activityPriceBasis(activity)).toBe("group");
-    expect(activityCost(activity, 4)).toBe(1200);
+    expect(activityCost(activity, 4)).toBe(1700);
     expect(activityCostRange(activity, 4, "USD")).toEqual({
-      min: 1200,
-      max: 2200,
+      min: 1700,
+      max: 1700,
       currency: "USD",
     });
-    expect(activityCostLabel(activity, 4, "USD")).toBe("$12.00–$22.00 AI estimate · group of 4");
+    expect(activityCostLabel(activity, 4, "USD")).toBe("$17.00 estimate · group of 4");
     expect(
       activityCostLabel({ ...activity, priceEstimate: { ...ai, min: 0, max: 0 } }, 4, "USD"),
-    ).toContain("AI estimate");
+    ).toContain("$0.00 estimate");
+    expect(activityCostLabel(activity, 4, "USD")).not.toMatch(/AI|–/);
   });
 
   it("counts only the chosen activity and multiplies AI per-person prices once", () => {
@@ -225,7 +234,7 @@ describe("price choice and budget totals", () => {
       priceEstimate: ai,
       alternatives: [alternative(chosen)],
     });
-    expect(totals(trip)).toMatchObject({ total: 2400, totalMax: 4400, unknown: 0 });
+    expect(totals(trip)).toMatchObject({ total: 3400, totalMax: 3400, unknown: 0 });
   });
 
   it("keeps foreign source and AI currencies outside a different trip budget", () => {
@@ -237,7 +246,7 @@ describe("price choice and budget totals", () => {
       priceEstimate: { ...ai, currency: "JPY" },
     });
     expect(totals(trip)).toMatchObject({ total: 0, totalMax: 0, unknown: 1 });
-    expect(activityCostLabel(chosen, 2, "USD")).toContain("JPY AI estimate");
+    expect(activityCostLabel(chosen, 2, "USD")).toContain("JPY estimate");
     Object.assign(chosen, {
       priceEstimate: ai,
       costRange: { min: 2000, max: 3000, currency: "EUR" },
