@@ -112,18 +112,27 @@ export const priceLevelSchema = z.enum([
   "PRICE_LEVEL_EXPENSIVE",
   "PRICE_LEVEL_VERY_EXPENSIVE",
 ]);
-export const activitySchema = z
+export const priceEstimateSchema = z
   .object({
-    keepPlaceAndTime: z.boolean().optional(),
-    id: z.string().min(1).max(100),
+    min: z.number().int().nonnegative().max(1000000000),
+    max: z.number().int().nonnegative().max(1000000000),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    basis: z.enum(["person", "group"]),
+    estimatedAt: z.iso.datetime(),
+    method: z.literal("ai"),
+    scope: z.literal("city-category"),
+  })
+  .strict()
+  .refine((estimate) => estimate.max >= estimate.min, "Invalid AI price estimate range.");
+export const activityPlaceSchema = z
+  .object({
     name: z.string().trim().min(1, "Name the activity.").max(160),
     description: z.string().trim().max(1000),
     category: z.enum(activityCategories),
-    startTime: timeSchema,
-    duration: z.number().int().min(5).max(720),
     cost: z.number().int().nonnegative().max(1000000000).nullable(),
     costRange: costRangeSchema.nullable().optional(),
     priceLevel: priceLevelSchema.nullable().optional(),
+    priceEstimate: priceEstimateSchema.optional(),
     costBasis: z.enum(["person", "group"]),
     costStatus: z.enum(["estimated", "unknown", "source", "user"]),
     address: z.string().max(300),
@@ -135,6 +144,26 @@ export const activitySchema = z
     sources: z.array(sourceSchema).max(4),
   })
   .strict();
+export const activityAlternativeSchema = activityPlaceSchema.extend({
+  placeId: z.string().min(1).max(300),
+  recommendationReason: z.string().trim().min(1).max(500),
+});
+export const activitySchema = activityPlaceSchema.extend({
+  keepPlaceAndTime: z.boolean().optional(),
+  id: z.string().min(1).max(100),
+  startTime: timeSchema,
+  duration: z.number().int().min(5).max(720),
+  alternatives: z
+    .array(activityAlternativeSchema)
+    .max(3)
+    .refine(
+      (alternatives) =>
+        new Set(alternatives.map((place) => place.googlePlaceId ?? place.placeId)).size ===
+        alternatives.length,
+      "Choose different alternative places.",
+    )
+    .optional(),
+});
 export const daySchema = z
   .object({
     id: z.string().min(1).max(100),
@@ -208,6 +237,8 @@ export const itinerarySchema = z
   });
 
 export type TripInput = z.infer<typeof tripInputSchema>;
+export type PriceEstimate = z.infer<typeof priceEstimateSchema>;
+export type ActivityAlternative = z.infer<typeof activityAlternativeSchema>;
 export type Activity = z.infer<typeof activitySchema>;
 export type TripDay = z.infer<typeof daySchema>;
 export type Itinerary = z.infer<typeof itinerarySchema>;

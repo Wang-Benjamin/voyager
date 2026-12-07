@@ -1,7 +1,6 @@
 import "server-only";
 import { googleRoute, haversine } from "./google";
 import { placePricing } from "./place-pricing";
-import { z } from "zod";
 import { demoCandidates, makeDemoTrip } from "../domain/demo";
 import { checkAppointments, clock, minutes, minorDigits, toMinor } from "../domain/itinerary";
 import {
@@ -48,6 +47,7 @@ import { retryRateLimit } from "./rate-limit-retry";
 import { planningModels, coolDownModel } from "./planning-models";
 import { basicPlan } from "./basic-planner";
 import { fitPlaceSchedule } from "./place-schedule";
+import { activityRecommendations, generatedPriceEstimate } from "./activity-recommendations";
 import {
   coffeeGoal,
   replaceCoffeeGoal,
@@ -186,7 +186,7 @@ async function askModel(
   const completedPreviews: PlanningPreview[] = [];
   const tripDateList = tripDates(input.startDate, input.endDate);
   const budget = toMinor(input.budget, input.currency);
-  const batchSize = 3;
+  const batchSize = !context && input.pace === "intensive" ? 2 : 3;
   const batchCount = Math.ceil(dates.length / batchSize);
   const candidateNames = new Map(candidates.map((place) => [place.id, place.name]));
 
@@ -282,7 +282,7 @@ async function askModel(
                         json_schema: {
                           name: "itinerary",
                           strict: true,
-                          schema: z.toJSONSchema(prepared.schema),
+                          schema: prepared.jsonSchema,
                         },
                       },
                       provider,
@@ -341,6 +341,14 @@ async function askModel(
                         description: prose(activity.description, day.date).slice(0, 1000),
                         candidateId:
                           prepared.aliases.get(activity.candidateId)?.id ?? activity.candidateId,
+                        ...(activity.alternatives && {
+                          alternatives: activity.alternatives.map((alternative) => ({
+                            ...alternative,
+                            candidateId:
+                              prepared.aliases.get(alternative.candidateId)?.id ??
+                              alternative.candidateId,
+                          })),
+                        }),
                       })),
                     })),
                   };
@@ -487,9 +495,17 @@ function activityFromPlace(
   candidate: PlaceCandidate,
   item: Pick<
     ModelOutput["days"][number]["activities"][number],
-    "description" | "startTime" | "duration" | "cost" | "costBasis"
+    "description" | "startTime" | "duration" | "cost" | "costBasis" | "estimate"
   >,
+  input?: TripInput,
+  estimatedAt = new Date().toISOString(),
 ): Activity {
+  const priceEstimate = input
+    ? generatedPriceEstimate(candidate, item.estimate, input, estimatedAt)
+    : undefined;
+  const pricing = placePricing(candidate);
+  const useSourcePrice =
+    candidate.source.provider === "google" || pricing.cost !== null || Boolean(pricing.costRange);
   return {
     id: crypto.randomUUID(),
     name: candidate.name,
@@ -501,7 +517,7 @@ function activityFromPlace(
     costBasis: item.costBasis,
     costStatus:
       item.cost === null || candidate.source.provider === "google" ? "unknown" : "estimated",
-    ...(candidate.source.provider === "google" ? placePricing(candidate) : {}),
+    ...(useSourcePrice ? pricing : {}),
     address: candidate.address,
     location: candidate.location,
     placeId: candidate.id,
@@ -509,6 +525,7 @@ function activityFromPlace(
     openingHours: candidate.openingHours,
     hours: candidate.hours,
     sources: [candidate.source],
+    ...(priceEstimate ? { priceEstimate, costStatus: "estimated" as const } : {}),
   };
 }
 function hydrate(
@@ -519,6 +536,10 @@ function hydrate(
   allowScheduleFallback = true,
 ): Itinerary["days"] {
   const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+  const scheduledIds = new Set(
+    output.days.flatMap((day) => day.activities.map((item) => item.candidateId)),
+  );
+  const estimatedAt = new Date().toISOString();
   const days = output.days.map((day) => ({
     id: existing?.days.find((old) => old.date === day.date)?.id ?? crypto.randomUUID(),
     date: day.date,
@@ -526,11 +547,22 @@ function hydrate(
     activities: fitPlaceSchedule(
       day.activities.map((item) => {
         const candidate = byId.get(item.candidateId)!;
-        return activityFromPlace(candidate, item);
+        return activityFromPlace(candidate, item, input, estimatedAt);
       }),
       day.date,
       input,
-    ),
+    ).map((activity) => ({
+      ...activity,
+      alternatives: activityRecommendations(
+        activity,
+        day.activities.find((item) => item.candidateId === activity.placeId)?.alternatives,
+        candidates,
+        scheduledIds,
+        day.date,
+        input,
+        estimatedAt,
+      ),
+    })),
   }));
   if (allowScheduleFallback && days.some((day) => !day.activities.length)) {
     const replacements = hydrate(basicPlan(input, candidates), candidates, input, existing, false);

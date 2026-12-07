@@ -43,24 +43,50 @@ export function durationLabel(value: number) {
   const m = value % 60;
   return h ? `${h}h${m ? ` ${m}m` : ""}` : `${m} min`;
 }
-type ActivityPrice = Pick<
+export type ActivityPrice = Pick<
   Activity,
-  "cost" | "costRange" | "costBasis" | "costStatus" | "priceLevel"
+  "cost" | "costRange" | "costBasis" | "costStatus" | "priceLevel" | "priceEstimate"
 >;
+export type ActivityPriceSource = "user" | "source" | "ai" | "estimated" | "unknown";
+
+export function activityPriceSource(activity: ActivityPrice): ActivityPriceSource {
+  if (activity.costStatus === "user" && activity.cost != null) return "user";
+  if (activity.costRange || activity.priceLevel === "PRICE_LEVEL_FREE") return "source";
+  if (activity.costStatus === "source" && activity.cost != null) return "source";
+  if (activity.priceEstimate) return "ai";
+  return activity.cost != null ? "estimated" : "unknown";
+}
+
+export function activityPriceBasis(activity: ActivityPrice): Activity["costBasis"] {
+  return activityPriceSource(activity) === "ai"
+    ? activity.priceEstimate!.basis
+    : activity.costBasis;
+}
+
 export function activityCost(activity: ActivityPrice, travelers: number) {
-  const cost = activity.cost ?? activity.costRange?.min ?? null;
-  return cost === null ? null : cost * (activity.costBasis === "person" ? travelers : 1);
+  const range = activityCostRange(activity, travelers, "");
+  return range?.min ?? null;
 }
 export function activityCostRange(activity: ActivityPrice, travelers: number, currency: string) {
-  const factor = activity.costBasis === "person" ? travelers : 1;
-  if (activity.cost !== null)
+  const source = activityPriceSource(activity);
+  const factor = activityPriceBasis(activity) === "person" ? travelers : 1;
+  if (source === "user")
+    return { min: activity.cost! * factor, max: activity.cost! * factor, currency };
+  if (source === "source" && activity.costRange)
+    return {
+      min: activity.costRange.min * factor,
+      max: activity.costRange.max === null ? null : activity.costRange.max * factor,
+      currency: activity.costRange.currency,
+    };
+  if (source === "source" && activity.priceLevel === "PRICE_LEVEL_FREE")
+    return { min: 0, max: 0, currency };
+  if (source === "ai") {
+    const estimate = activity.priceEstimate!;
+    return { min: estimate.min * factor, max: estimate.max * factor, currency: estimate.currency };
+  }
+  if (activity.cost != null)
     return { min: activity.cost * factor, max: activity.cost * factor, currency };
-  if (!activity.costRange) return null;
-  return {
-    min: activity.costRange.min * factor,
-    max: activity.costRange.max === null ? null : activity.costRange.max * factor,
-    currency: activity.costRange.currency,
-  };
+  return null;
 }
 export function moneyRange(min: number, max: number | null, currency: string) {
   return max === null
@@ -77,13 +103,20 @@ const priceLevels = {
   PRICE_LEVEL_VERY_EXPENSIVE: "Very expensive",
 };
 export function activityCostLabel(activity: ActivityPrice, travelers: number, currency: string) {
+  const source = activityPriceSource(activity);
   const range = activityCostRange(activity, travelers, currency);
   if (!range)
     return activity.priceLevel
       ? `${priceLevels[activity.priceLevel]} · price unavailable`
       : "Price unavailable";
-  if (range.min === 0 && range.max === 0) return "Free";
-  return `${moneyRange(range.min, range.max, range.currency)}${range.currency !== currency ? ` ${range.currency}` : ""}${activity.costStatus === "estimated" || activity.costRange ? " est." : ""} · ${travelers === 1 ? "1 traveler" : `group of ${travelers}`}`;
+  if (range.min === 0 && range.max === 0 && source !== "ai") return "Free";
+  const estimateLabel =
+    source === "ai"
+      ? " AI estimate"
+      : source === "estimated" || (source === "source" && activity.costRange)
+        ? " est."
+        : "";
+  return `${moneyRange(range.min, range.max, range.currency)}${range.currency !== currency ? ` ${range.currency}` : ""}${estimateLabel} · ${travelers === 1 ? "1 traveler" : `group of ${travelers}`}`;
 }
 export function totals(trip: Itinerary) {
   const estimates = trip.days.map((day) => {

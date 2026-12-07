@@ -205,7 +205,7 @@ test("generation has an accessible animated journey and keeps inputs on failure"
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
       .violations,
   ).toEqual([]);
-  await page.screenshot({ path: "/tmp/voyager-generation.png", fullPage: true });
+  await page.screenshot({ path: test.info().outputPath("voyager-generation.png"), fullPage: true });
   finish();
   await expect(page.getByRole("alert").filter({ hasText: "took too long" })).toBeVisible();
   await expect(page.getByLabel("Destination", { exact: true })).toHaveValue("Lisbon, Portugal");
@@ -278,14 +278,20 @@ test("generation previews reset on repair, preserve inputs on failure, and can b
   const preview = page.getByRole("region", { name: "Itinerary preview" });
   await expect(preview).toContainText("A preview-only museum");
   await expect(progress.getByRole("status")).toContainText("1 of 3 days");
-  await page.screenshot({ path: "/tmp/voyager-progressive-preview-desktop.png", fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("voyager-progressive-preview-desktop.png"),
+    fullPage: true,
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
       .violations,
   ).toEqual([]);
-  await page.screenshot({ path: "/tmp/voyager-progressive-preview.png", fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("voyager-progressive-preview.png"),
+    fullPage: true,
+  });
   await emit({ type: "preview", days: [] });
   await expect(preview).toHaveCount(0);
   await emit({
@@ -368,7 +374,10 @@ test("basic itineraries stay labelled after saving, reopening and guest sharing"
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
       .violations,
   ).toEqual([]);
-  await page.screenshot({ path: "/tmp/voyager-basic-itinerary.png", fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("voyager-basic-itinerary.png"),
+    fullPage: true,
+  });
 });
 test("unmatched Google listings offer a search, and only transient detail errors offer retry", async ({
   page,
@@ -438,7 +447,10 @@ test("unmatched Google listings offer a search, and only transient detail errors
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
       .violations,
   ).toEqual([]);
-  await page.screenshot({ path: "/tmp/voyager-unmatched-google.png", fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("voyager-unmatched-google.png"),
+    fullPage: true,
+  });
 });
 test("manual activities can be added, moved between days, and removed", async ({ page }) => {
   await sample(page);
@@ -1367,7 +1379,7 @@ test("desktop and phone layouts remain accessible without overflow", async ({ pa
   await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
   await expect(page.locator(".timeline-item")).toHaveCount(4);
   await page.setViewportSize({ width: 1536, height: 1024 });
-  await page.screenshot({ path: "/tmp/voyager-desktop.png", fullPage: true });
+  await page.screenshot({ path: test.info().outputPath("voyager-desktop.png"), fullPage: true });
   const tripAudit = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();
@@ -1376,7 +1388,7 @@ test("desktop and phone layouts remain accessible without overflow", async ({ pa
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
-  await page.screenshot({ path: "/tmp/voyager-mobile.png", fullPage: true });
+  await page.screenshot({ path: test.info().outputPath("voyager-mobile.png"), fullPage: true });
   const phoneAudit = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();
@@ -1466,7 +1478,7 @@ test("reorders warn only about scheduling conflicts and preserve the current ord
   await expect(dialog).not.toContainText("no cost estimate");
   await expect(dialog).not.toContainText("Trip estimate");
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.screenshot({ path: "/tmp/voyager-reorder-conflict.png" });
+  await page.screenshot({ path: test.info().outputPath("voyager-reorder-conflict.png") });
   await page.getByRole("button", { name: "Discard changes", exact: true }).click();
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Pastéis de Belém",
@@ -1513,10 +1525,13 @@ test("reported price ranges show group costs, persist through edits, and allow f
   await expect(first).toContainText("$40.00–$60.00 est. · group of 2");
   await expect(page.locator(".budget-overview")).toContainText("$90.00–$110.00");
   await expect(first).toContainText("planned");
-  await page.screenshot({ path: "/tmp/voyager-price-ranges-desktop.png" });
+  await page.screenshot({ path: test.info().outputPath("voyager-price-ranges-desktop.png") });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: "/tmp/voyager-price-ranges-mobile.png", fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("voyager-price-ranges-mobile.png"),
+    fullPage: true,
+  });
   expect(
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
       .violations,

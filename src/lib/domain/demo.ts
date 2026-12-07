@@ -1,5 +1,6 @@
 import {
   type Activity,
+  type ActivityAlternative,
   type PlaceCandidate,
   type TripInput,
   type Itinerary,
@@ -8,7 +9,10 @@ import {
 import { toMinor, clock } from "./itinerary";
 
 type Seed = [string, Activity["category"], number, number, number, number, string];
-const destinations: Record<string, { timezone: string; names: string[]; places: Seed[] }> = {
+const destinations: Record<
+  string,
+  { timezone: string; names: string[]; places: Seed[]; alternativePlaces?: Seed[] }
+> = {
   lisbon: {
     timezone: "Europe/Lisbon",
     names: ["Belém & the riverside", "The old town, slowly", "Gardens & new perspectives"],
@@ -200,6 +204,27 @@ const destinations: Record<string, { timezone: string; names: string[]; places: 
         "Explore the arcades and the gardens.",
       ],
     ],
+    // Extra choices keep the daily sample schedule stable. Coordinates and prices are illustrative.
+    alternativePlaces: [
+      [
+        "Café de Flore",
+        "food",
+        48.8542,
+        2.3325,
+        60,
+        25,
+        "A sample café option in Saint-Germain-des-Prés.",
+      ],
+      [
+        "Bouillon Chartier Grands Boulevards",
+        "food",
+        48.8719,
+        2.3431,
+        75,
+        22,
+        "A sample restaurant option near the Grands Boulevards.",
+      ],
+    ],
   },
   tokyo: {
     timezone: "Asia/Tokyo",
@@ -278,6 +303,45 @@ const destinations: Record<string, { timezone: string; names: string[]; places: 
         "Wander through the lively market streets.",
       ],
     ],
+    alternativePlaces: [
+      [
+        "Asakusa Mugitoro",
+        "food",
+        35.7098,
+        139.7969,
+        75,
+        2500,
+        "A sample restaurant option around Asakusa.",
+      ],
+      [
+        "Ueno Yabu Soba",
+        "food",
+        35.7086,
+        139.7744,
+        60,
+        1800,
+        "A sample soba restaurant option around Ueno.",
+      ],
+      ["Asakusa Shrine", "culture", 35.7153, 139.7976, 45, 0, "A sample shrine visit in Asakusa."],
+      [
+        "Nezu Shrine",
+        "culture",
+        35.7202,
+        139.7608,
+        60,
+        0,
+        "A sample cultural stop in the Nezu neighborhood.",
+      ],
+      [
+        "Rikugien Gardens",
+        "nature",
+        35.733,
+        139.7466,
+        75,
+        300,
+        "A sample garden visit in northern Tokyo.",
+      ],
+    ],
   },
 };
 export function demoCandidates(
@@ -292,7 +356,7 @@ export function demoCandidates(
   if (!match) return null;
   const city = destinations[match];
   return {
-    candidates: city.places.map((place, index) => ({
+    candidates: [...city.places, ...(city.alternativePlaces ?? [])].map((place, index) => ({
       id: `demo_${match}_${index}`,
       name: place[0],
       category: place[1],
@@ -319,8 +383,77 @@ export function demoCandidates(
     names: city.names,
   };
 }
+
+const compatibleCategories: Record<Activity["category"], Activity["category"][]> = {
+  food: ["food"],
+  museum: ["museum", "culture", "sightseeing"],
+  culture: ["culture", "museum", "sightseeing"],
+  nature: ["nature", "sightseeing"],
+  sightseeing: ["sightseeing", "nature", "culture"],
+  shopping: ["shopping", "sightseeing", "culture"],
+  other: ["other", "culture", "museum", "nature", "sightseeing", "shopping"],
+};
+const sampleCategoryLabels: Record<Activity["category"], string> = {
+  food: "food and drink",
+  museum: "museum",
+  culture: "cultural",
+  nature: "outdoor",
+  sightseeing: "sightseeing",
+  shopping: "shopping",
+  other: "local",
+};
+
+function sampleAlternatives(
+  input: TripInput,
+  primary: PlaceCandidate,
+  candidates: PlaceCandidate[],
+): ActivityAlternative[] {
+  const compatible = compatibleCategories[primary.category];
+  const names = new Set([primary.name.trim().toLocaleLowerCase("en-US")]);
+  const identities = new Set([primary.id]);
+  const distance = (candidate: PlaceCandidate) =>
+    primary.location && candidate.location
+      ? Math.hypot(
+          candidate.location.lat - primary.location.lat,
+          candidate.location.lng - primary.location.lng,
+        )
+      : Number.POSITIVE_INFINITY;
+  return candidates
+    .filter((candidate) => candidate.id !== primary.id && compatible.includes(candidate.category))
+    .sort(
+      (a, b) =>
+        compatible.indexOf(a.category) - compatible.indexOf(b.category) ||
+        distance(a) - distance(b),
+    )
+    .filter((candidate) => {
+      const name = candidate.name.trim().toLocaleLowerCase("en-US");
+      if (names.has(name) || identities.has(candidate.id)) return false;
+      names.add(name);
+      identities.add(candidate.id);
+      return true;
+    })
+    .slice(0, 3)
+    .map((candidate) => ({
+      placeId: candidate.id,
+      googlePlaceId: null,
+      name: candidate.name,
+      description: "",
+      category: candidate.category,
+      address: candidate.address,
+      location: candidate.location,
+      openingHours: candidate.openingHours,
+      hours: candidate.hours,
+      sources: [candidate.source],
+      cost: candidate.costRange?.currency === input.currency ? candidate.costRange.min : null,
+      costRange: candidate.costRange ?? null,
+      costBasis: "person",
+      costStatus: candidate.costRange ? "estimated" : "unknown",
+      recommendationReason: `A different ${sampleCategoryLabels[candidate.category]} stop in ${input.destination.split(",")[0]} from the sample collection. Compare its location and opening hours with your planned visit.`,
+    }));
+}
+
 export function makeDemoTrip(input: TripInput): Itinerary | null {
-  const data = demoCandidates(input.destination);
+  const data = demoCandidates(input.destination, true);
   if (!data) return null;
   const key = Object.keys(destinations).find((key) => data.candidates[0].id.includes(`_${key}_`))!;
   const city = destinations[key];
@@ -362,6 +495,7 @@ export function makeDemoTrip(input: TripInput): Itinerary | null {
             openingHours: null,
             hours: null,
             sources: [candidate.source],
+            alternatives: sampleAlternatives(input, candidate, data.candidates),
           } satisfies Activity;
         }),
       };
