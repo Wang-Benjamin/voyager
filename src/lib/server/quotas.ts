@@ -14,8 +14,8 @@ export async function consumePlanningQuota() {
     ]);
     const starts = (rate?.starts ?? []).filter((start) => start > now - 60000);
     if (
-      (daily?.count ?? 0) >= limit("LLM_DAILY_LIMIT", 40) ||
-      starts.length >= limit("LLM_MINUTE_LIMIT", 16)
+      (daily?.count ?? 0) >= limit("LLM_DAILY_LIMIT", 80) ||
+      starts.length >= limit("LLM_MINUTE_LIMIT", 25)
     )
       throw new AppError(
         429,

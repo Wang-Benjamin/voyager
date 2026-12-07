@@ -12,11 +12,12 @@ export default function Page() {
       <h2>Travel services</h2>
       <p>
         In connected mode, itinerary generation sends travel preferences, including dietary and
-        accessibility requests and notes, to an AI provider through OpenRouter. This project allows
-        providers that may retain prompts and responses or use them for training under their own
-        policies. Account passwords, email addresses, and usernames are not added to prompts.
-        Recognized email addresses and account identifiers are removed from travel text before it is
-        sent. Do not enter passwords or other secrets in trip notes.
+        accessibility requests and notes, to an AI provider through OpenRouter. Missing-price
+        estimates may also use venue names from traveler input or independent place sources. This
+        project allows providers that may retain prompts and responses or use them for training
+        under their own policies. Account passwords, email addresses, and usernames are not added to
+        prompts. Recognized email addresses and account identifiers are removed from travel text
+        before it is sent. Do not enter passwords or other secrets in trip notes.
       </p>
       <p>
         Google Maps provides city suggestions, places, current details, maps, time zones, and

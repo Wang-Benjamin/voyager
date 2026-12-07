@@ -95,7 +95,7 @@ function completion(estimates: unknown) {
 function requestBody(index = 0) {
   return JSON.parse(String(vi.mocked(providerJson).mock.calls[index][1]?.body));
 }
-function requestedItems(index = 0): { id: string; category: string }[] {
+function requestedItems(index = 0): { id: string; category: string; name?: string }[] {
   return JSON.parse(requestBody(index).messages[1].content).items;
 }
 function autoCompletion(options: RequestInit = {}, amount = 1700) {
@@ -139,6 +139,123 @@ afterEach(() => {
 });
 
 describe("missing itinerary price enrichment", () => {
+  it("sends independent same-category venue names in one batch and maps distinct returned amounts by alias", async () => {
+    const independentSources = (provider: "user" | "geoapify") => [
+      { provider, id: provider, url: null, retrievedAt: "2026-12-07T00:00:00Z" },
+    ];
+    const trip = fixture([
+      stop("cafe", {
+        name: "Canal Café",
+        category: "food",
+        googlePlaceId: null,
+        sources: independentSources("geoapify"),
+        alternatives: [
+          alternative("bistro", {
+            name: "Garden Bistro",
+            category: "food",
+            googlePlaceId: null,
+            sources: independentSources("user"),
+          }),
+        ],
+      }),
+      stop("dining", {
+        name: "Grand Dining Room",
+        category: "food",
+        googlePlaceId: null,
+        sources: independentSources("geoapify"),
+      }),
+      stop("google", { name: "Google-only restaurant name", category: "food" }),
+    ]);
+    vi.mocked(providerJson).mockResolvedValue(
+      completion([
+        { id: "e4", amount: 2200, basis: "person" },
+        { id: "e2", amount: 3800, basis: "person" },
+        { id: "e1", amount: 950, basis: "person" },
+        { id: "e3", amount: 7800, basis: "person" },
+      ]),
+    );
+
+    const result = await enrichMissingPrices(trip);
+    expect(providerJson).toHaveBeenCalledOnce();
+    expect(requestedItems()).toEqual([
+      { id: "e1", category: "food", name: "Canal Café" },
+      { id: "e2", category: "food", name: "Garden Bistro" },
+      { id: "e3", category: "food", name: "Grand Dining Room" },
+      { id: "e4", category: "food" },
+    ]);
+    const [cafe, dining, google] = result.days[0].activities;
+    expect([
+      cafe.priceEstimate?.min,
+      cafe.alternatives![0].priceEstimate?.min,
+      dining.priceEstimate?.min,
+      google.priceEstimate?.min,
+    ]).toEqual([950, 3800, 7800, 2200]);
+    for (const place of [cafe, cafe.alternatives![0], dining, google]) {
+      expect(place.priceEstimate).toMatchObject({
+        max: place.priceEstimate!.min,
+        currency: "USD",
+        scope: "city-category",
+        method: "ai",
+      });
+    }
+    const encoded = JSON.stringify(requestBody());
+    expect(encoded).not.toContain("Google-only restaurant name");
+    expect(encoded).not.toContain("google_google");
+    expect(encoded).not.toContain("candidate_cafe");
+  });
+
+  it("redacts and bounds permitted names while keeping Google-linked and unapproved-source items anonymous", async () => {
+    const trip = fixture([
+      stop("redacted", {
+        name: `  Canal Café traveler@example.test username=alice privatePerson ${"x".repeat(160)}`.slice(
+          0,
+          160,
+        ),
+        category: "food",
+        googlePlaceId: null,
+        sources: [{ provider: "user", id: "manual", url: null, retrievedAt: "2026-12-07" }],
+      }),
+      stop("google_id", {
+        name: "Private Google-linked venue",
+        category: "food",
+        sources: [{ provider: "user", id: "manual", url: null, retrievedAt: "2026-12-07" }],
+      }),
+      stop("google_source", {
+        name: "Private Google-sourced venue",
+        category: "food",
+        googlePlaceId: null,
+      }),
+      stop("demo_source", {
+        name: "Demo-only venue",
+        category: "food",
+        googlePlaceId: null,
+        sources: [{ provider: "demo", id: "sample", url: null, retrievedAt: "2026-12-07" }],
+      }),
+    ]);
+    await enrichMissingPrices(trip, { privateValues: ["privatePerson"] });
+    const items = requestedItems();
+    expect(items).toHaveLength(4);
+    expect(items[0].name).toHaveLength(160);
+    expect(items[0].name).toMatch(/^Canal Café /);
+    expect(items[0].name).toContain("[email removed]");
+    expect(items[0].name).toContain("[account value removed]");
+    expect(items.slice(1)).toEqual([
+      { id: "e2", category: "food" },
+      { id: "e3", category: "food" },
+      { id: "e4", category: "food" },
+    ]);
+    const encoded = JSON.stringify(requestBody());
+    for (const value of [
+      "traveler@example.test",
+      "alice",
+      "privatePerson",
+      "Private Google-linked venue",
+      "Private Google-sourced venue",
+      "Demo-only venue",
+    ])
+      expect(encoded).not.toContain(value);
+  });
+
   it("adds single-value independent prices to the final main stop and server-supplemented alternative", async () => {
     const trip = fixture([stop("main", { alternatives: [alternative("flatiron")] })]);
     const before = structuredClone(trip);

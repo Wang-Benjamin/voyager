@@ -1,9 +1,38 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Component, useCallback, useEffect, useState, type ReactNode } from "react";
 import { APIProvider, Map as GoogleMap, AdvancedMarker, useMap } from "@vis.gl/react-google-maps";
 import { type Activity, type RouteResult } from "@/lib/domain/schema";
 import { api, readableError } from "@/lib/client/api";
 import { Spinner, ErrorNotice } from "./ui";
+
+declare global {
+  interface Window {
+    gm_authFailure?: () => void;
+  }
+}
+
+const loadError = "The map couldn't load. Your itinerary is still available.";
+const authError = "Google Maps couldn't authorize this website. Your itinerary is still available.";
+
+function MapError({ message }: { message: string }) {
+  return (
+    <div className="map-loading">
+      <ErrorNotice message={message} />
+    </div>
+  );
+}
+
+class MapRenderBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? <MapError message={loadError} /> : this.props.children;
+  }
+}
 
 function Geometry({ activities, route }: { activities: Activity[]; route: RouteResult | null }) {
   const map = useMap();
@@ -57,8 +86,18 @@ export function ConnectedMap({
     null,
   );
   const [error, setError] = useState("");
+  // The SDK can load before the map is authorized. Wait for tiles before attaching overlays.
+  const [tilesReady, setTilesReady] = useState(false);
+  const showLoadError = useCallback(() => setError((message) => message || loadError), []);
+  const markTilesReady = useCallback(() => setTilesReady(true), []);
   useEffect(() => {
     const controller = new AbortController();
+    const previousAuthFailure = window.gm_authFailure;
+    const authFailed = () => {
+      setError(authError);
+      previousAuthFailure?.call(window);
+    };
+    window.gm_authFailure = authFailed;
     void api<{ mapsKey: string | null; mapId: string | null }>("config", {
       signal: controller.signal,
     })
@@ -71,14 +110,12 @@ export function ConnectedMap({
       .catch((error) => {
         if (!controller.signal.aborted) setError(readableError(error));
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (window.gm_authFailure === authFailed) window.gm_authFailure = previousAuthFailure;
+    };
   }, []);
-  if (error)
-    return (
-      <div className="map-loading">
-        <ErrorNotice message={error} />
-      </div>
-    );
+  if (error) return <MapError message={error} />;
   if (!config?.mapsKey)
     return (
       <div className="map-loading">
@@ -90,40 +127,44 @@ export function ConnectedMap({
     lng: -9.14,
   };
   return (
-    <div className="connected-map">
-      <APIProvider
-        apiKey={config.mapsKey}
-        onError={() => setError("The map couldn't load. Check your connection or try again later.")}
-      >
-        <GoogleMap
-          defaultCenter={center}
-          defaultZoom={13}
-          mapId={config.mapId ?? "DEMO_MAP_ID"}
-          gestureHandling="cooperative"
-          disableDefaultUI={false}
-          streetViewControl={false}
-          mapTypeControl={false}
-          fullscreenControl={false}
-        >
-          {activities.map((activity, index) =>
-            activity.location ? (
-              <AdvancedMarker
-                key={activity.id}
-                position={activity.location}
-                title={activity.name}
-                onClick={() => onSelect(activity)}
-              >
-                <span
-                  className={`google-number-marker ${selectedId === activity.id ? "active" : ""}`}
-                >
-                  {index + 1}
-                </span>
-              </AdvancedMarker>
-            ) : null,
-          )}
-          <Geometry activities={activities} route={route} />
-        </GoogleMap>
-      </APIProvider>
-    </div>
+    <MapRenderBoundary>
+      <div className="connected-map">
+        <APIProvider apiKey={config.mapsKey} onError={showLoadError}>
+          <GoogleMap
+            defaultCenter={center}
+            defaultZoom={13}
+            mapId={config.mapId ?? "DEMO_MAP_ID"}
+            gestureHandling="cooperative"
+            disableDefaultUI={false}
+            streetViewControl={false}
+            mapTypeControl={false}
+            fullscreenControl={false}
+            onTilesLoaded={markTilesReady}
+          >
+            {tilesReady ? (
+              <>
+                {activities.map((activity, index) =>
+                  activity.location ? (
+                    <AdvancedMarker
+                      key={activity.id}
+                      position={activity.location}
+                      title={activity.name}
+                      onClick={() => onSelect(activity)}
+                    >
+                      <span
+                        className={`google-number-marker ${selectedId === activity.id ? "active" : ""}`}
+                      >
+                        {index + 1}
+                      </span>
+                    </AdvancedMarker>
+                  ) : null,
+                )}
+                <Geometry activities={activities} route={route} />
+              </>
+            ) : null}
+          </GoogleMap>
+        </APIProvider>
+      </div>
+    </MapRenderBoundary>
   );
 }
