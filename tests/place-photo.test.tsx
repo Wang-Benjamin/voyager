@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PlacePhoto, PlacePhotosProvider } from "@/components/place-photo";
 import type { PlacePhotoResult } from "@/lib/domain/place-photo";
 
@@ -79,7 +79,7 @@ afterEach(() => {
 });
 
 describe("place photo presentation", () => {
-  it("loads a thumbnail only when it enters view and displays source attribution", async () => {
+  it("loads thumbnails in view and shows the author's credit when the photo is enlarged", async () => {
     render(
       <PlacePhotosProvider>
         <PlacePhoto placeId="museum" name="City Museum" />
@@ -93,9 +93,16 @@ describe("place photo presentation", () => {
     expect(image.getAttribute("src")).toBe(photoFor().photo!.url);
     expect(image.getAttribute("srcset")).toBeNull();
     expect(screen.getByText("Google Maps").getAttribute("translate")).toBe("no");
-    expect(screen.getByRole("link", { name: "Photo contributor" }).getAttribute("href")).toBe(
-      "https://maps.google.com/maps/contrib/123",
+    expect(screen.queryByRole("link", { name: "Photo contributor" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "View photo of City Museum" }));
+    const expanded = screen.getByRole("dialog", { name: "Photo of City Museum" });
+    expect(within(expanded).getByRole("img", { name: "City Museum" }).getAttribute("src")).toBe(
+      photoFor().photo!.url,
     );
+    expect(
+      within(expanded).getByRole("link", { name: "Photo contributor" }).getAttribute("href"),
+    ).toBe("https://maps.google.com/maps/contrib/123");
+    expect(mocks.api).toHaveBeenCalledOnce();
     expect(mocks.api).toHaveBeenCalledWith(
       "places/photo",
       expect.objectContaining({
@@ -113,7 +120,7 @@ describe("place photo presentation", () => {
     render(
       <PlacePhotosProvider>
         <PlacePhoto placeId="museum" name="City Museum" />
-        <PlacePhoto placeId="museum" name="City Museum" variant="hero" />
+        <PlacePhoto placeId="museum" name="City Museum" variant="preview" />
       </PlacePhotosProvider>,
     );
     await revealThumbnails();
@@ -135,7 +142,7 @@ describe("place photo presentation", () => {
             key={index}
             placeId={`place_${index}`}
             name={`Place ${index}`}
-            variant="hero"
+            variant="preview"
           />
         ))}
       </PlacePhotosProvider>,
@@ -155,10 +162,10 @@ describe("place photo presentation", () => {
     render(
       <>
         <PlacePhotosProvider enabled={false}>
-          <PlacePhoto placeId="museum" name="Demo museum" variant="hero" />
+          <PlacePhoto placeId="museum" name="Demo museum" variant="preview" />
         </PlacePhotosProvider>
         <PlacePhotosProvider>
-          <PlacePhoto placeId={null} name="Unverified stop" variant="hero" />
+          <PlacePhoto placeId={null} name="Unverified stop" variant="preview" />
         </PlacePhotosProvider>
       </>,
     );
@@ -172,7 +179,7 @@ describe("place photo presentation", () => {
     mocks.api.mockResolvedValue({ photo: null });
     render(
       <PlacePhotosProvider>
-        <PlacePhoto placeId="museum" name="City Museum" variant="hero" />
+        <PlacePhoto placeId="museum" name="City Museum" variant="preview" />
       </PlacePhotosProvider>,
     );
     await screen.findByText("No photo available");
@@ -185,7 +192,7 @@ describe("place photo presentation", () => {
     mocks.api.mockRejectedValueOnce(new Error("Service unavailable")).mockResolvedValue(photoFor());
     render(
       <PlacePhotosProvider>
-        <PlacePhoto placeId="museum" name="City Museum" variant="hero" />
+        <PlacePhoto placeId="museum" name="City Museum" variant="preview" />
       </PlacePhotosProvider>,
     );
     await screen.findByText("Photo unavailable");
@@ -197,7 +204,7 @@ describe("place photo presentation", () => {
   it("replaces a broken image with an actionable placeholder", async () => {
     render(
       <PlacePhotosProvider>
-        <PlacePhoto placeId="museum" name="City Museum" variant="hero" />
+        <PlacePhoto placeId="museum" name="City Museum" variant="preview" />
       </PlacePhotosProvider>,
     );
     fireEvent.error(await screen.findByRole("img", { name: "City Museum" }));
@@ -214,13 +221,13 @@ describe("place photo presentation", () => {
     );
     const { rerender } = render(
       <PlacePhotosProvider>
-        <PlacePhoto placeId="old_place" name="Old venue" variant="hero" />
+        <PlacePhoto placeId="old_place" name="Old venue" variant="preview" />
       </PlacePhotosProvider>,
     );
     await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
     rerender(
       <PlacePhotosProvider>
-        <PlacePhoto placeId="new_place" name="New venue" variant="hero" />
+        <PlacePhoto placeId="new_place" name="New venue" variant="preview" />
       </PlacePhotosProvider>,
     );
     await waitFor(() => expect(mocks.api).toHaveBeenCalledTimes(2));
@@ -241,7 +248,7 @@ describe("place photo presentation", () => {
             key={index}
             placeId={`place_${index}`}
             name={`Place ${index}`}
-            variant="hero"
+            variant="preview"
           />
         ))}
       </PlacePhotosProvider>,
@@ -275,7 +282,7 @@ describe("place photo presentation", () => {
             key={`old_${index}`}
             placeId={`old_${index}`}
             name={`Old place ${index}`}
-            variant="hero"
+            variant="preview"
           />
         ))}
       </PlacePhotosProvider>,
@@ -285,7 +292,7 @@ describe("place photo presentation", () => {
 
     rerender(
       <PlacePhotosProvider>
-        <PlacePhoto key="new_day" placeId="new_day" name="New day's venue" variant="hero" />
+        <PlacePhoto key="new_day" placeId="new_day" name="New day's venue" variant="preview" />
       </PlacePhotosProvider>,
     );
     await act(async () => {});
@@ -309,7 +316,7 @@ describe("place photo presentation", () => {
     const { rerender } = render(
       <PlacePhotosProvider>
         <PlacePhoto key="thumbnail" placeId="museum" name="City Museum thumbnail" />
-        <PlacePhoto key="hero" placeId="museum" name="City Museum details" variant="hero" />
+        <PlacePhoto key="hero" placeId="museum" name="City Museum details" variant="preview" />
       </PlacePhotosProvider>,
     );
     await revealThumbnails();
@@ -318,7 +325,7 @@ describe("place photo presentation", () => {
 
     rerender(
       <PlacePhotosProvider>
-        <PlacePhoto key="hero" placeId="museum" name="City Museum details" variant="hero" />
+        <PlacePhoto key="hero" placeId="museum" name="City Museum details" variant="preview" />
       </PlacePhotosProvider>,
     );
     await act(async () => {});
@@ -333,7 +340,7 @@ describe("place photo presentation", () => {
     render(
       <StrictMode>
         <PlacePhotosProvider>
-          <PlacePhoto placeId="museum" name="City Museum" variant="hero" />
+          <PlacePhoto placeId="museum" name="City Museum" variant="preview" />
         </PlacePhotosProvider>
       </StrictMode>,
     );

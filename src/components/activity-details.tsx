@@ -131,7 +131,7 @@ export function ActivityDetails({
         <PlacePhoto
           placeId={activity.googlePlaceId ?? details?.placeId ?? null}
           name={displayName}
-          variant="hero"
+          variant="preview"
         />
         {storedReference && displayName === "Saved place" ? (
           <p className="saved-place-note">

@@ -14,6 +14,7 @@ import {
 import { needsGooglePlaceRefresh } from "@/lib/domain/place-storage";
 import type { Activity, ActivityAlternative, Itinerary } from "@/lib/domain/schema";
 import { Button, ErrorNotice, Modal } from "./ui";
+import { PlacePhoto } from "./place-photo";
 
 type Props = {
   trip: Itinerary;
@@ -180,36 +181,43 @@ export function AlternativePicker({
                 const id = `${controlId}-${index}`;
                 return (
                   <li key={key} className={`alternative-pick-option ${selected ? "selected" : ""}`}>
-                    <label htmlFor={id} className="alternative-pick-label">
-                      <input
-                        id={id}
-                        type="radio"
-                        name={controlId}
-                        value={key}
-                        aria-label={name}
-                        aria-describedby={`${id}-price ${id}-reason${unavailable ? ` ${id}-unavailable` : ""}${selected && decision.error ? ` ${controlId}-selection-error` : ""}`}
-                        checked={selected}
-                        disabled={locked || Boolean(unavailable)}
-                        onChange={() => {
-                          if (locked || unavailable) return;
-                          setSelectedKey(key);
-                          setAcceptError("");
-                        }}
-                      />
-                      <span className="alternative-pick-summary">
-                        <strong>{name}</strong>
-                        <span id={`${id}-price`}>
-                          {activityCostLabel(
-                            alternative,
-                            trip.input.travelers,
-                            trip.input.currency,
-                          )}
-                        </span>
-                      </span>
-                    </label>
-                    <p id={`${id}-reason`} className="alternative-reason">
-                      {alternative.recommendationReason}
-                    </p>
+                    <div className="alternative-pick-overview">
+                      <div className="alternative-pick-copy">
+                        <label htmlFor={id} className="alternative-pick-label">
+                          <input
+                            id={id}
+                            type="radio"
+                            name={controlId}
+                            value={key}
+                            aria-label={name}
+                            aria-describedby={`${id}-price ${id}-reason${unavailable ? ` ${id}-unavailable` : ""}${selected && decision.error ? ` ${controlId}-selection-error` : ""}`}
+                            checked={selected}
+                            disabled={locked || Boolean(unavailable)}
+                            onChange={() => {
+                              if (locked || unavailable) return;
+                              setSelectedKey(key);
+                              setAcceptError("");
+                            }}
+                          />
+                          <span className="alternative-pick-summary">
+                            <strong>{name}</strong>
+                            <span id={`${id}-price`}>
+                              {activityCostLabel(
+                                alternative,
+                                trip.input.travelers,
+                                trip.input.currency,
+                              )}
+                            </span>
+                          </span>
+                        </label>
+                        <p id={`${id}-reason`} className="alternative-reason">
+                          {alternative.recommendationReason}
+                        </p>
+                      </div>
+                      <div className="alternative-pick-photo">
+                        <PlacePhoto placeId={alternative.googlePlaceId} name={name} />
+                      </div>
+                    </div>
                     {needsGooglePlaceRefresh(alternative) ? (
                       <p className="field-hint">
                         Saved Google Maps reference; current place details need refreshing.

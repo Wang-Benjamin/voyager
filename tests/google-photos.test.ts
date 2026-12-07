@@ -13,9 +13,18 @@ const photo = {
   name: resource,
   widthPx: 4000,
   heightPx: 3000,
+  googleMapsUri: "https://www.google.com/maps/place/test/data=photo",
   authorAttributions: [
-    { displayName: "Photo author", uri: "//maps.google.com/maps/contrib/123" },
-    { displayName: "Other author", uri: "javascript:alert(1)" },
+    {
+      displayName: "Photo author",
+      uri: "//maps.google.com/maps/contrib/123",
+      photoUri: "//lh3.googleusercontent.com/photo-author",
+    },
+    {
+      displayName: "Other author",
+      uri: "javascript:alert(1)",
+      photoUri: "https://example.org/img",
+    },
   ],
 };
 
@@ -50,8 +59,13 @@ describe("Google place cover photos", () => {
         url: imageUrl,
         width: 4000,
         height: 3000,
+        mapsUrl: photo.googleMapsUri,
         authors: [
-          { name: "Photo author", url: "https://maps.google.com/maps/contrib/123" },
+          {
+            name: "Photo author",
+            url: "https://maps.google.com/maps/contrib/123",
+            avatarUrl: "https://lh3.googleusercontent.com/photo-author",
+          },
           { name: "Other author", url: null },
         ],
       },

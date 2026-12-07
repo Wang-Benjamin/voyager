@@ -1590,6 +1590,30 @@ input[type="checkbox"] {
   height: 100%;
   object-fit: cover;
 }
+.place-photo-open {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: zoom-in;
+}
+.place-photo-open:focus-visible {
+  outline-offset: -3px;
+}
+.place-photo-open > svg {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  box-sizing: content-box;
+  padding: 4px;
+  border-radius: 5px;
+  background: #112b3cd9;
+  color: white;
+}
 .place-photo-placeholder {
   display: flex;
   flex-direction: column;
@@ -1638,12 +1662,28 @@ input[type="checkbox"] {
   color: inherit;
   text-decoration: underline;
 }
-.place-photo-hero {
-  margin-bottom: 20px;
+.place-photo-preview {
+  width: min(100%, 240px);
+  margin-bottom: 12px;
 }
-.place-photo-hero .place-photo-frame {
+.place-photo-preview .place-photo-frame {
   aspect-ratio: 16 / 9;
-  max-height: 320px;
+}
+.place-photo-full {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 65dvh;
+  object-fit: contain;
+}
+.place-photo-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.place-photo-author img {
+  flex: none;
+  border-radius: 50%;
 }
 .activity-description {
   overflow-wrap: anywhere;
@@ -2218,6 +2258,19 @@ input[type="checkbox"] {
 .alternative-pick-option.selected {
   border-color: var(--primary);
   background: #f0f8f7;
+}
+.alternative-pick-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px;
+  align-items: start;
+  gap: 14px;
+}
+.alternative-pick-copy,
+.alternative-pick-photo {
+  min-width: 0;
+}
+.alternative-pick-photo .place-photo-frame {
+  min-height: 84px;
 }
 .alternative-pick-label {
   display: grid;
@@ -3021,6 +3074,10 @@ input[type="checkbox"] {
   }
 }
 @media (max-width: 520px) {
+  .alternative-pick-overview {
+    grid-template-columns: minmax(0, 1fr) 96px;
+    gap: 12px;
+  }
   .commute-row {
     padding: 10px;
   }

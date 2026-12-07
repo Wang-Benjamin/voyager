@@ -2,10 +2,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AlternativePicker } from "@/components/alternative-picker";
+import { PlacePhoto, PlacePhotosProvider } from "@/components/place-photo";
 import { alternativeKey } from "@/lib/domain/alternative-selection";
 import { makeDemoTrip, defaultTripInput } from "@/lib/domain/demo";
 
 const network = vi.fn();
+const photos = vi.hoisted(() => ({ api: vi.fn() }));
+vi.mock("@/lib/client/api", async (original) => ({
+  ...(await original<typeof import("@/lib/client/api")>()),
+  api: photos.api,
+}));
 
 function fixture() {
   const trip = makeDemoTrip(defaultTripInput())!;
@@ -55,6 +61,7 @@ function fixture() {
 
 beforeEach(() => {
   network.mockReset().mockRejectedValue(new Error("Unexpected network request"));
+  photos.api.mockReset().mockResolvedValue({ photo: null });
   vi.stubGlobal("fetch", network);
 });
 afterEach(() => {
@@ -287,6 +294,64 @@ describe("single-stop alternative picker", () => {
     expect(screen.getByText(/Rough estimate based on the city and activity category/)).toBeTruthy();
     expect(screen.queryByText(/\bAI\b/)).toBeNull();
     expect(option.priceEstimate).toMatchObject({ min: 500, max: 1000, method: "ai" });
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("reuses the existing Google cover request and keeps image clicks separate from selection", async () => {
+    const { props, current, onAccept } = fixture();
+    const option = current.alternatives![0];
+    option.googlePlaceId = "shared_cover_place";
+    const url = "https://lh3.googleusercontent.com/shared-cover";
+    photos.api.mockResolvedValue({ photo: { url, width: 1200, height: 800, authors: [] } });
+    vi.stubGlobal("IntersectionObserver", undefined);
+    render(
+      <PlacePhotosProvider>
+        <PlacePhoto
+          placeId="shared_cover_place"
+          name="Already open place photo"
+          variant="preview"
+        />
+        <AlternativePicker {...props} />
+      </PlacePhotosProvider>,
+    );
+    const image = await screen.findByRole("img", { name: option.name });
+    expect(image.getAttribute("src")).toBe(url);
+    await waitFor(() => expect(document.querySelectorAll(`img[src="${url}"]`)).toHaveLength(2));
+    expect(photos.api).toHaveBeenCalledOnce();
+    expect(photos.api).toHaveBeenCalledWith(
+      "places/photo",
+      expect.objectContaining({ method: "POST", body: { placeId: "shared_cover_place" } }),
+    );
+    const radio = screen.getByRole("radio", { name: option.name }) as HTMLInputElement;
+    const card = radio.closest("li")!;
+    expect(within(card).getByText("Google Maps", { exact: true })).toBeTruthy();
+    expect(radio.checked).toBe(false);
+    fireEvent.click(image);
+    expect(radio.checked).toBe(false);
+    expect(onAccept).not.toHaveBeenCalled();
+    expect(photos.api).toHaveBeenCalledOnce();
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("keeps a candidate selectable when its Google cover photo is absent", async () => {
+    const { props, current } = fixture();
+    const option = current.alternatives![0];
+    option.googlePlaceId = "place_without_photo";
+    vi.stubGlobal("IntersectionObserver", undefined);
+    render(
+      <PlacePhotosProvider>
+        <AlternativePicker {...props} />
+      </PlacePhotosProvider>,
+    );
+    const radio = screen.getByRole("radio", { name: option.name }) as HTMLInputElement;
+    const card = radio.closest("li")!;
+    await within(card).findByText("No photo available");
+    fireEvent.click(radio);
+    expect(radio.checked).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "Apply replacement" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(photos.api).toHaveBeenCalledOnce();
     expect(network).not.toHaveBeenCalled();
   });
 });

@@ -10,7 +10,8 @@ export type PlacePhoto = {
   url: string;
   width: number;
   height: number;
-  authors: { name: string; url: string | null }[];
+  authors: { name: string; url: string | null; avatarUrl?: string }[];
+  mapsUrl?: string;
 };
 
 export type PlacePhotoResult = { photo: PlacePhoto | null };

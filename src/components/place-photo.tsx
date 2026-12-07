@@ -9,9 +9,10 @@ import {
   type ReactNode,
 } from "react";
 import Image from "next/image";
-import { ImageOff, Camera } from "lucide-react";
+import { ImageOff, Camera, Maximize2 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { PlacePhoto as Photo, PlacePhotoResult } from "@/lib/domain/place-photo";
+import { Modal } from "./ui";
 
 type Job = {
   placeId: string;
@@ -137,7 +138,7 @@ export function PlacePhotosProvider({
   return <PhotoContext.Provider value={context}>{children}</PhotoContext.Provider>;
 }
 
-type Props = { placeId: string | null; name: string; variant?: "thumbnail" | "hero" };
+type Props = { placeId: string | null; name: string; variant?: "thumbnail" | "preview" };
 
 export function PlacePhoto(props: Props) {
   return <PhotoContent key={props.placeId ?? "unresolved"} {...props} />;
@@ -146,7 +147,8 @@ export function PlacePhoto(props: Props) {
 function PhotoContent({ placeId, name, variant = "thumbnail" }: Props) {
   const context = useContext(PhotoContext);
   const figure = useRef<HTMLElement>(null);
-  const [visible, setVisible] = useState(variant === "hero");
+  const [visible, setVisible] = useState(variant === "preview");
+  const [expanded, setExpanded] = useState(false);
   const [result, setResult] = useState<Photo | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [retry, setRetry] = useState(0);
@@ -204,19 +206,28 @@ function PhotoContent({ placeId, name, variant = "thumbnail" }: Props) {
     <figure ref={figure} className={`place-photo place-photo-${variant}`}>
       <div className="place-photo-frame" aria-busy={Boolean(loading)}>
         {photo ? (
-          <Image
-            src={photo.url}
-            alt={name}
-            width={photo.width}
-            height={photo.height}
-            loading={variant === "hero" ? "eager" : "lazy"}
-            unoptimized
-            referrerPolicy="no-referrer"
-            onError={() => {
-              setResult(null);
-              setStatus("error");
-            }}
-          />
+          <button
+            type="button"
+            className="place-photo-open"
+            aria-label={`View photo of ${name}`}
+            onClick={() => setExpanded(true)}
+          >
+            <Image
+              src={photo.url}
+              alt={name}
+              width={photo.width}
+              height={photo.height}
+              loading={variant === "preview" ? "eager" : "lazy"}
+              unoptimized
+              referrerPolicy="no-referrer"
+              onError={() => {
+                setExpanded(false);
+                setResult(null);
+                setStatus("error");
+              }}
+            />
+            <Maximize2 aria-hidden="true" size={16} />
+          </button>
         ) : (
           <div className={`place-photo-placeholder ${loading ? "is-loading" : ""}`}>
             {status === "error" ? <ImageOff size={22} /> : <Camera size={22} />}
@@ -234,16 +245,64 @@ function PhotoContent({ placeId, name, variant = "thumbnail" }: Props) {
           <span className="google-attribution" translate="no">
             Google Maps
           </span>
-          {photo.authors.map((author, index) =>
-            author.url ? (
-              <a key={index} href={author.url} target="_blank" rel="noopener noreferrer">
-                {author.name}
-              </a>
-            ) : (
-              <span key={index}>{author.name}</span>
-            ),
-          )}
         </figcaption>
+      ) : null}
+      {photo && expanded ? (
+        <Modal title={`Photo of ${name}`} onClose={() => setExpanded(false)} wide>
+          <figure className="place-photo">
+            <Image
+              className="place-photo-full"
+              src={photo.url}
+              alt={name}
+              width={photo.width}
+              height={photo.height}
+              unoptimized
+              referrerPolicy="no-referrer"
+            />
+            <figcaption className="place-photo-attribution">
+              <span className="google-attribution" translate="no">
+                Google Maps
+              </span>
+              {photo.authors.map((author, index) => {
+                const credit = (
+                  <>
+                    {author.avatarUrl ? (
+                      <Image
+                        src={author.avatarUrl}
+                        alt=""
+                        width={20}
+                        height={20}
+                        unoptimized
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : null}
+                    {author.name}
+                  </>
+                );
+                return author.url ? (
+                  <a
+                    className="place-photo-author"
+                    key={index}
+                    href={author.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {credit}
+                  </a>
+                ) : (
+                  <span className="place-photo-author" key={index}>
+                    {credit}
+                  </span>
+                );
+              })}
+              {photo.mapsUrl ? (
+                <a href={photo.mapsUrl} target="_blank" rel="noopener noreferrer">
+                  View photo on Google Maps
+                </a>
+              ) : null}
+            </figcaption>
+          </figure>
+        </Modal>
       ) : null}
     </figure>
   );

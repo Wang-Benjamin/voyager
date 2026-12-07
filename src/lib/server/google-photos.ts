@@ -14,11 +14,13 @@ const photoSchema = z.object({
   name: z.string().max(8192),
   widthPx: z.number().int().positive().max(100000),
   heightPx: z.number().int().positive().max(100000),
+  googleMapsUri: z.string().max(8192).optional(),
   authorAttributions: z
     .array(
       z.object({
         displayName: z.string().trim().min(1).max(300),
         uri: z.string().max(8192).optional(),
+        photoUri: z.string().max(8192).optional(),
       }),
     )
     .max(20)
@@ -51,6 +53,19 @@ function httpsUrl(value: string | undefined): URL | null {
   } catch {
     return null;
   }
+}
+
+function googleImageUrl(value: string | undefined, key: string) {
+  const url = httpsUrl(value);
+  if (
+    !url ||
+    !(
+      url.hostname === "googleusercontent.com" || url.hostname.endsWith(".googleusercontent.com")
+    ) ||
+    url.toString().includes(key)
+  )
+    return null;
+  return url.toString();
 }
 
 export async function googlePhoto(
@@ -100,25 +115,25 @@ export async function googlePhoto(
   );
   signal?.throwIfAborted();
   if (media.name && media.name !== `${photo.name}/media`) invalidPhoto();
-  const url = httpsUrl(media.photoUri);
-  if (
-    !url ||
-    !(
-      url.hostname === "googleusercontent.com" || url.hostname.endsWith(".googleusercontent.com")
-    ) ||
-    url.toString().includes(key)
-  )
-    invalidPhoto();
+  const url = googleImageUrl(media.photoUri, key);
+  if (!url) invalidPhoto();
+  const mapsUrl = httpsUrl(photo.googleMapsUri)?.toString();
 
   return {
     photo: {
-      url: url.toString(),
+      url,
       width: photo.widthPx,
       height: photo.heightPx,
-      authors: (photo.authorAttributions ?? []).map((author) => ({
-        name: author.displayName,
-        url: httpsUrl(author.uri)?.toString() ?? null,
-      })),
+      ...(mapsUrl && !mapsUrl.includes(key) ? { mapsUrl } : {}),
+      authors: (photo.authorAttributions ?? []).map((author) => {
+        const authorUrl = httpsUrl(author.uri)?.toString();
+        const avatarUrl = googleImageUrl(author.photoUri, key);
+        return {
+          name: author.displayName,
+          url: authorUrl && !authorUrl.includes(key) ? authorUrl : null,
+          ...(avatarUrl ? { avatarUrl } : {}),
+        };
+      }),
     },
   };
 }

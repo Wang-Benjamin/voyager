@@ -57,16 +57,25 @@ test("itinerary photos share their cover with details and fit desktop and phone 
       .locator(".place-photo-thumbnail")
       .first()
       .getByRole("link", { name: "Sample photographer" }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("photos-desktop.png"), fullPage: true });
 
   await page.getByRole("button", { name: first.name, exact: true }).click();
   const dialog = page.getByRole("dialog", { name: first.name });
-  await expect(dialog.locator(".place-photo-hero img")).toHaveAttribute(
+  await expect(dialog.locator(".place-photo-preview img")).toHaveAttribute(
     "src",
     `https://lh3.googleusercontent.com/${first.googlePlaceId}`,
   );
+  await expect(dialog.getByRole("link", { name: "Sample photographer" })).toHaveCount(0);
+  const openPhoto = dialog.getByRole("button", { name: `View photo of ${first.name}` });
+  await openPhoto.click();
+  const expanded = page.getByRole("dialog", { name: `Photo of ${first.name}` });
+  await expect(expanded.getByRole("link", { name: "Sample photographer" })).toBeVisible();
+  await expect(expanded.getByRole("img", { name: first.name, exact: true })).toBeVisible();
   expect(calls.filter((id) => id === first.googlePlaceId)).toHaveLength(1);
+  await page.keyboard.press("Escape");
+  await expect(expanded).toHaveCount(0);
+  await expect(openPhoto).toBeFocused();
   await page.keyboard.press("Escape");
   const persisted = await page.evaluate(() => sessionStorage.getItem("voyager:draft:v1"));
   expect(persisted).not.toContain("googleusercontent.com");
@@ -77,6 +86,6 @@ test("itinerary photos share their cover with details and fit desktop and phone 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   await page.screenshot({ path: testInfo.outputPath("photos-phone.png"), fullPage: true });
   await page.getByRole("button", { name: first.name, exact: true }).click();
-  await expect(dialog.locator(".place-photo-hero img")).toBeVisible();
+  await expect(dialog.locator(".place-photo-preview img")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
