@@ -788,6 +788,30 @@ fieldset legend {
   width: 32px;
   height: 32px;
 }
+.trip-date-field {
+  position: relative;
+}
+.trip-date-field .input {
+  padding-right: 42px;
+}
+.trip-date-trigger {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+}
+.rdp-root.trip-calendar {
+  --rdp-accent-color: var(--primary);
+  --rdp-accent-background-color: var(--selected);
+  --rdp-day-width: clamp(30px, 10vw, 42px);
+  --rdp-day-height: var(--rdp-day-width);
+  --rdp-day_button-width: var(--rdp-day-width);
+  --rdp-day_button-height: var(--rdp-day-height);
+  width: fit-content;
+  margin-inline: auto;
+}
 .city-popup {
   position: absolute;
   top: calc(100% + 4px);
@@ -1190,34 +1214,15 @@ input[type="checkbox"] {
   left: 27%;
 }
 .sample-copy {
-  padding: 28px 10px;
-}
-.sample-copy h2 {
-  font-size: 32px;
-  line-height: 1.2;
-  letter-spacing: 0;
-  margin-bottom: 16px;
-  font-weight: 500;
+  padding: 18px 10px 0;
 }
 .sample-copy > p {
   color: var(--muted);
-  max-width: 330px;
+  max-width: 360px;
+  margin: 0;
 }
-.sample-features {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin: 25px 0;
-  color: var(--muted);
-  font-size: 14px;
-}
-.sample-features span {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.sample-features svg {
-  color: var(--muted);
+.sample-copy > .button {
+  margin-top: 16px;
 }
 .trip-page {
   padding-top: 40px;
@@ -2335,13 +2340,13 @@ input[type="checkbox"] {
   flex: 1;
   min-width: 0;
 }
-.saved-trip-info h2 {
+.saved-trip-title {
   font-size: 21px;
   margin: 4px 0 12px;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
-.saved-trip-info a:hover h2 {
+.saved-trip-info a:hover .saved-trip-title {
   color: var(--primary);
 }
 .saved-trip-role {
@@ -2373,60 +2378,76 @@ input[type="checkbox"] {
   margin-top: 20px;
 }
 .account-page {
-  max-width: 1200px;
-}
-.account-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 24px;
+  max-width: 1000px;
 }
 .account-panel {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 28px;
 }
-.account-panel h2 {
-  font-size: 21px;
-  margin-bottom: 10px;
+.account-row {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(0, 4fr);
+  align-items: center;
+  gap: 16px 24px;
+  min-height: 76px;
+  padding: 16px 24px;
 }
-.account-panel > p {
-  font-size: 13px;
-  margin-bottom: 24px;
+.account-row + .account-row {
+  border-top: 1px solid var(--border);
 }
-.account-panel > .error-notice {
-  margin-bottom: 20px;
+.account-row-label {
+  font-weight: 600;
 }
-.account-panel .stack {
-  align-items: flex-start;
-}
-.account-panel .field {
-  width: 100%;
-}
-.profile-heading {
+.account-email,
+.account-username-controls {
   display: flex;
   align-items: center;
-  gap: 20px;
-  margin-bottom: 30px;
+  gap: 12px;
 }
-.profile-heading h2 {
-  margin-bottom: 5px;
-}
-.profile-heading p {
-  margin: 0;
-  font-size: 13px;
-  color: var(--muted);
+.account-email {
   overflow-wrap: anywhere;
 }
+.account-username-controls .input {
+  min-width: 0;
+  max-width: 350px;
+}
+.account-username-controls .button {
+  flex-shrink: 0;
+}
+.account-row .field-error {
+  margin: 6px 0 0;
+}
+.account-password-row {
+  align-items: start;
+}
+.account-password-form {
+  width: min(100%, 350px);
+}
+.account-password-form .button {
+  align-self: flex-start;
+}
 .account-trips {
-  margin-top: 50px;
+  margin-top: 40px;
 }
-.account-trips .page-heading h1 {
+.account-trips .page-heading h2 {
+  margin: 0;
   font-size: 27px;
-  letter-spacing: 0;
 }
-.account-trips .page-heading p {
+.account-trips .page-heading {
+  margin-bottom: 16px;
+}
+.trips-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 18px 0;
   font-size: 14px;
+  color: var(--muted);
+}
+.trips-empty svg {
+  color: var(--primary);
 }
 .conflict-comparison {
   margin-top: 20px;
@@ -2545,9 +2566,6 @@ input[type="checkbox"] {
   .sample-illustration {
     height: 270px;
   }
-  .sample-copy h2 {
-    font-size: 28px;
-  }
   .pin-three {
     top: 180px;
   }
@@ -2647,9 +2665,6 @@ input[type="checkbox"] {
   }
   .saved-trip-actions {
     flex-direction: column;
-  }
-  .account-grid {
-    grid-template-columns: 1fr;
   }
   .app-footer {
     flex-direction: column;
@@ -2927,7 +2942,7 @@ input[type="checkbox"] {
   .destination-tile span {
     display: none;
   }
-  .saved-trip-info h2 {
+  .saved-trip-title {
     font-size: 17px;
   }
   .saved-trip-meta {
@@ -2940,18 +2955,15 @@ input[type="checkbox"] {
   .saved-trip-actions {
     margin: -5px -6px 0 0;
   }
-  .account-panel {
-    padding: 24px;
+  .account-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 16px;
   }
-  .profile-heading .avatar-large {
-    width: 60px;
-    height: 60px;
-    font-size: 26px;
+  .account-username-controls {
+    flex-wrap: wrap;
   }
-  .account-panel .profile-heading {
-    gap: 16px;
-  }
-  .account-trips .page-heading h1 {
+  .account-trips .page-heading h2 {
     font-size: 25px;
   }
   .invite-fields {

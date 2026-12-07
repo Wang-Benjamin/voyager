@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { UserRound, Check } from "lucide-react";
+import { UserRound } from "lucide-react";
 import { initial, usernameSchema } from "@/lib/domain/schema";
 import { api, readableError } from "@/lib/client/api";
 import { useSession, useNotify } from "./providers";
@@ -84,70 +84,79 @@ export function Account() {
       <div className="page">
         <EmptyState
           icon={<UserRound size={30} />}
-          title="A home for your travel plans"
+          title="Sign in to see your profile"
           action={<Button onClick={() => setAuthOpen(true)}>Sign in</Button>}
-        >
-          Sign in to manage your account and saved trips.
-        </EmptyState>
+        />
         {authOpen ? <AuthDialog onClose={() => setAuthOpen(false)} /> : null}
       </div>
     );
   return (
     <div className="page account-page">
       <div className="page-heading">
-        <h1>Your account</h1>
-        <p>A few details, all in one place.</p>
+        <h1>Profile</h1>
       </div>
-      <div className="account-grid">
-        <section className="account-panel">
-          <div className="profile-heading">
-            <span className="avatar avatar-large">{initial(session.profile.username)}</span>
-            <div>
-              <h2>{session.profile.username}</h2>
-              <p>{session.profile.email}</p>
-            </div>
+      <section className="account-panel" aria-label="Account settings">
+        <div className="account-row">
+          <span className="account-row-label">Email</span>
+          <div className="account-email">
+            <span className="avatar avatar-small" aria-hidden="true">
+              {initial(session.profile.username)}
+            </span>
+            <span>{session.profile.email}</span>
           </div>
-          {error ? <ErrorNotice message={error} /> : null}
-          <form
-            noValidate
-            className="stack"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void saveProfile();
-            }}
-          >
-            <Field id="profile-username" label="Username">
+        </div>
+        <form
+          noValidate
+          className="account-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveProfile();
+          }}
+        >
+          <label className="account-row-label" htmlFor="profile-username">
+            Username
+          </label>
+          <div>
+            <div className="account-username-controls">
               <Input
                 id="profile-username"
                 value={username ?? session.profile.username}
                 onChange={(event) => setUsername(event.target.value)}
                 autoComplete="username"
                 maxLength={24}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? "profile-username-error" : undefined}
               />
-            </Field>
-            <Button
-              variant="secondary"
-              type="submit"
-              busy={busy}
-              disabled={username === null || username === session.profile.username}
-            >
-              <Check size={16} />
-              Save username
-            </Button>
-          </form>
-        </section>
-        <section className="account-panel">
-          <h2>Change password</h2>
-          <p className="muted">Confirm your current password to keep your account secure.</p>
-          {passwordError ? <ErrorNotice message={passwordError} /> : null}
+              <Button
+                variant="secondary"
+                type="submit"
+                busy={busy}
+                disabled={username === null || username === session.profile.username}
+              >
+                Save username
+              </Button>
+            </div>
+            {error ? (
+              <p className="field-error" id="profile-username-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+          </div>
+        </form>
+        <div className="account-row account-password-row">
+          <span className="account-row-label" id="profile-password-label">
+            Password
+          </span>
           <form
             noValidate
-            className="stack"
+            className="stack account-password-form"
+            aria-labelledby="profile-password-label"
             onSubmit={(event) => {
               event.preventDefault();
               void password();
             }}
           >
+            {passwordError ? <ErrorNotice message={passwordError} /> : null}
             <Field id="current-password" label="Current password">
               <PasswordInput
                 id="current-password"
@@ -164,12 +173,12 @@ export function Account() {
                 onChange={(event) => setNext(event.target.value)}
               />
             </Field>
-            <Button variant="secondary" type="submit" busy={passwordBusy}>
-              Change password
+            <Button variant="primary" type="submit" busy={passwordBusy}>
+              Save password
             </Button>
           </form>
-        </section>
-      </div>
+        </div>
+      </section>
       <TripsList compact />
     </div>
   );

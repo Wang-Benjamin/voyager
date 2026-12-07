@@ -96,28 +96,21 @@ export function TripsList({ compact = false }: { compact?: boolean }) {
       <div className={compact ? "" : "page"}>
         <EmptyState
           icon={<Map size={30} />}
-          title="Keep your next adventure close"
-          action={<Button onClick={() => setAuthOpen(true)}>Sign in to see your trips</Button>}
-        >
-          Save a plan and find it here, ready for your next visit.
-        </EmptyState>
+          title="Sign in to see your trips"
+          action={<Button onClick={() => setAuthOpen(true)}>Sign in</Button>}
+        />
         {authOpen ? <AuthDialog onClose={() => setAuthOpen(false)} /> : null}
       </div>
     );
   const filtered = trips.filter((trip) =>
     `${trip.title} ${trip.input.destination}`.toLowerCase().includes(query.toLowerCase()),
   );
+  const SectionHeading = compact ? "h2" : "h1";
+  const TripHeading = compact ? "h3" : "h2";
   return (
     <section className={compact ? "account-trips" : "page trips-page"}>
       <header className="page-heading heading-with-action">
-        <div>
-          <h1>{compact ? "Saved trips" : "Your next chapters"}</h1>
-          <p>
-            {trips.length
-              ? `${trips.length} ${trips.length === 1 ? "trip" : "trips"}, ready when you are.`
-              : "A place for every plan you want to keep."}
-          </p>
-        </div>
+        <SectionHeading>{compact ? "Saved trips" : "My trips"}</SectionHeading>
         <Link className="button button-primary" href="/?new=1">
           <Plus size={17} />
           New trip
@@ -164,7 +157,7 @@ export function TripsList({ compact = false }: { compact?: boolean }) {
                       {trip.role === "owner" ? "Your trip" : `Shared · ${trip.role}`}
                     </span>
                     <Link href={`/trips/${trip.id}`}>
-                      <h2>{trip.title}</h2>
+                      <TripHeading className="saved-trip-title">{trip.title}</TripHeading>
                     </Link>
                     <div className="saved-trip-meta">
                       <span>
@@ -231,20 +224,15 @@ export function TripsList({ compact = false }: { compact?: boolean }) {
               Try another destination or trip name.
             </EmptyState>
           )}
-          <p className="list-limit">Showing up to 100 of your most recently updated trips.</p>
+          {trips.length >= 100 ? (
+            <p className="list-limit">Showing your 100 latest trips.</p>
+          ) : null}
         </>
       ) : (
-        <EmptyState
-          icon={<Map size={30} />}
-          title="Your first trip starts here"
-          action={
-            <Link href="/?new=1" className="button button-primary">
-              Plan a trip
-            </Link>
-          }
-        >
-          Build an itinerary, make it yours, and save it for later.
-        </EmptyState>
+        <p className="trips-empty" role="status">
+          <Map size={19} aria-hidden="true" />
+          No saved trips yet.
+        </p>
       )}
       {deleting ? (
         <ConfirmDialog

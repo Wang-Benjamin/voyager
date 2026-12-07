@@ -18,14 +18,14 @@ Travelers plan and revise daily itineraries. English UI; Gregorian date-only tri
 
 ## Canonical UI Map
 
-| Capability     | Canonical owner                        | Source of truth        | Allowed variants                              | Verification             |
-| -------------- | -------------------------------------- | ---------------------- | --------------------------------------------- | ------------------------ |
-| Select/Listbox | `AppSelect` in `src/components/ui.tsx` | DESIGN + this contract | authored Radix                                | browser keyboard + popup |
-| Date           | shared `Input`                         | this contract          | native date/time popup intentionally accepted | browser form flow        |
-| Form           | `Field`, shared Zod schemas            | domain schemas         | create/edit                                   | unit + E2E               |
-| Scrollbar      | global CSS                             | DESIGN.md              | global                                        | browser computed style   |
-| Toast          | `Notifications` provider               | this contract          | success/error/info                            | live region + E2E        |
-| CRUD           | API client + planner hook              | architecture contract  | explicit save/confirm                         | E2E                      |
+| Capability     | Canonical owner                        | Source of truth        | Allowed variants                      | Verification             |
+| -------------- | -------------------------------------- | ---------------------- | ------------------------------------- | ------------------------ |
+| Select/Listbox | `AppSelect` in `src/components/ui.tsx` | DESIGN + this contract | authored Radix                        | browser keyboard + popup |
+| Date           | `TripDateInput`                        | this contract          | fixed English date entry and calendar | browser form flow        |
+| Form           | `Field`, shared Zod schemas            | domain schemas         | create/edit                           | unit + E2E               |
+| Scrollbar      | global CSS                             | DESIGN.md              | global                                | browser computed style   |
+| Toast          | `Notifications` provider               | this contract          | success/error/info                    | live region + E2E        |
+| CRUD           | API client + planner hook              | architecture contract  | explicit save/confirm                 | E2E                      |
 
 ## Component behavior
 
