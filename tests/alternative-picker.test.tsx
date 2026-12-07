@@ -1,0 +1,269 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { AlternativePicker } from "@/components/alternative-picker";
+import { alternativeKey } from "@/lib/domain/alternative-selection";
+import { makeDemoTrip, defaultTripInput } from "@/lib/domain/demo";
+
+const network = vi.fn();
+
+function fixture() {
+  const trip = makeDemoTrip(defaultTripInput())!;
+  const day = trip.days[0];
+  const current = day.activities[0];
+  const sample = current.alternatives![0];
+  current.alternatives = [
+    {
+      ...sample,
+      placeId: "unplanned_cafe",
+      googlePlaceId: null,
+      name: "Riverside café",
+      cost: 1200,
+      costRange: null,
+      location: { lat: 38.73, lng: -9.2032 },
+      recommendationReason: "A quieter food stop with a different location.",
+    },
+    {
+      ...sample,
+      placeId: "unplanned_garden_cafe",
+      googlePlaceId: null,
+      name: "Garden café",
+      cost: 600,
+      costRange: null,
+      location: { lat: 38.731, lng: -9.204 },
+      recommendationReason: "A lower sample food cost near another neighborhood.",
+    },
+    {
+      ...sample,
+      placeId: day.activities[1].placeId!,
+      googlePlaceId: day.activities[1].googlePlaceId,
+      name: day.activities[1].name,
+      recommendationReason: "This place is already on the itinerary.",
+    },
+  ];
+  const onClose = vi.fn();
+  const onAccept = vi.fn().mockResolvedValue(undefined);
+  return {
+    trip,
+    day,
+    current,
+    onClose,
+    onAccept,
+    props: { trip, dayId: day.id, activityId: current.id, busy: false, onClose, onAccept },
+  };
+}
+
+beforeEach(() => {
+  network.mockReset().mockRejectedValue(new Error("Unexpected network request"));
+  vi.stubGlobal("fetch", network);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("single-stop alternative picker", () => {
+  it("starts unselected, uses real single-choice controls and blocks already-planned places", () => {
+    const { props, current } = fixture();
+    render(<AlternativePicker {...props} />);
+    expect(screen.getByRole("dialog", { name: "Choose an alternative" })).toBeTruthy();
+    const radios = screen.getAllByRole("radio") as HTMLInputElement[];
+    expect(radios).toHaveLength(3);
+    expect(radios.every((radio) => !radio.checked)).toBe(true);
+    expect(radios[2].disabled).toBe(true);
+    expect(
+      screen.getByText("This place is already planned elsewhere in your itinerary."),
+    ).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Apply replacement" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: "Riverside café" }));
+    expect(
+      (screen.getByRole("radio", { name: "Riverside café" }) as HTMLInputElement).checked,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: "Garden café" }));
+    expect(
+      (screen.getByRole("radio", { name: "Riverside café" }) as HTMLInputElement).checked,
+    ).toBe(false);
+    expect((screen.getByRole("radio", { name: "Garden café" }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect(screen.getByText(current.name, { exact: true })).toBeTruthy();
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("previews budget differences and delayed visit times without changing the trip", () => {
+    const { props, trip, day } = fixture();
+    const original = structuredClone(trip);
+    render(<AlternativePicker {...props} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Riverside café" }));
+    const preview = screen.getByRole("region", { name: "Replacement preview" });
+    expect(within(preview).getByText("Trip estimate before")).toBeTruthy();
+    expect(within(preview).getByText("Trip estimate after")).toBeTruthy();
+    expect(within(preview).getByText("+€8.00", { exact: true })).toBeTruthy();
+    const times = within(preview).getByRole("list", { name: "Updated visit times" });
+    expect(within(times).getByText(day.activities[1].name, { exact: true })).toBeTruthy();
+    expect(within(times).getByText(day.activities[1].startTime, { exact: true })).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Apply replacement" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(trip).toEqual(original);
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("cancels without accepting or mutating the itinerary", () => {
+    const { props, trip, onClose, onAccept } = fixture();
+    const original = structuredClone(trip);
+    render(<AlternativePicker {...props} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Riverside café" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onAccept).not.toHaveBeenCalled();
+    expect(trip).toEqual(original);
+  });
+
+  it("passes only the canonical selected key when applying", async () => {
+    const { props, current, onAccept } = fixture();
+    render(<AlternativePicker {...props} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Riverside café" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply replacement" }));
+    await waitFor(() => expect(onAccept).toHaveBeenCalledOnce());
+    expect(onAccept).toHaveBeenCalledWith(alternativeKey(current.alternatives![0]));
+    expect(onAccept.mock.calls[0]).toHaveLength(1);
+  });
+
+  it("explains legacy stops without saved choices and never requests generation", () => {
+    const { props, current, onClose } = fixture();
+    delete current.alternatives;
+    render(<AlternativePicker {...props} />);
+    expect(screen.getByText(/No saved alternatives.*Generate a new itinerary/)).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "Apply replacement" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("shows preview errors and prevents invalid replacements", () => {
+    const { props, current, onAccept } = fixture();
+    current.alternatives![0].location = null;
+    render(<AlternativePicker {...props} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Riverside café" }));
+    expect(screen.getByRole("alert").textContent).toMatch(/location.*unavailable/i);
+    expect(
+      (screen.getByRole("button", { name: "Apply replacement" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Apply replacement" }));
+    expect(onAccept).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Replacement preview" })).toBeNull();
+  });
+
+  it("does not offer the current place as a selectable replacement", () => {
+    const { props, current } = fixture();
+    current.alternatives![0] = {
+      ...current.alternatives![0],
+      placeId: current.placeId!,
+      googlePlaceId: current.googlePlaceId,
+      name: current.name,
+    };
+    render(<AlternativePicker {...props} />);
+    expect((screen.getByRole("radio", { name: current.name }) as HTMLInputElement).disabled).toBe(
+      true,
+    );
+    expect(screen.getByText("This is the current place.")).toBeTruthy();
+  });
+
+  it("disables a legacy place-ID duplicate even when only the scheduled stop has a Google ID", () => {
+    const { props, current, day } = fixture();
+    day.activities[1].googlePlaceId = "canonical_scheduled_place";
+    current.alternatives![2] = {
+      ...current.alternatives![2],
+      googlePlaceId: null,
+      placeId: day.activities[1].placeId!,
+      name: "Legacy scheduled stop",
+    };
+    render(<AlternativePicker {...props} />);
+    expect(
+      (screen.getByRole("radio", { name: "Legacy scheduled stop" }) as HTMLInputElement).disabled,
+    ).toBe(true);
+    expect(
+      screen.getByText("This place is already planned elsewhere in your itinerary."),
+    ).toBeTruthy();
+  });
+
+  it("guards all selection and close controls while busy", () => {
+    const { props, onClose, onAccept } = fixture();
+    render(<AlternativePicker {...props} busy />);
+    expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(
+      (screen.getByRole("button", { name: "Close dialog" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "Apply replacement" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      screen.getAllByRole("radio").every((radio) => (radio as HTMLInputElement).disabled),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: "Riverside café" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onAccept).not.toHaveBeenCalled();
+  });
+
+  it("locks controls until an accept promise settles and displays save failures", async () => {
+    const { props, onAccept, onClose } = fixture();
+    let reject!: (reason: Error) => void;
+    onAccept.mockReturnValue(
+      new Promise<void>((_resolve, failed) => {
+        reject = failed;
+      }),
+    );
+    render(<AlternativePicker {...props} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Riverside café" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply replacement" }));
+    expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(
+      (screen.getByRole("button", { name: "Close dialog" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Apply replacement" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onAccept).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => reject(new Error("A newer trip revision is available.")));
+    expect(screen.getByRole("alert").textContent).toContain("A newer trip revision is available.");
+    expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it("uses readable names and canonical links for stored Google references", () => {
+    const { props, current } = fixture();
+    current.name = "Saved Google place";
+    current.googlePlaceId = "saved_current";
+    current.sources = [
+      { provider: "google", id: "saved_current", url: null, retrievedAt: "2026-12-07" },
+    ];
+    current.alternatives![0] = {
+      ...current.alternatives![0],
+      name: "Saved Google place",
+      googlePlaceId: "saved_choice",
+      sources: [{ provider: "google", id: "saved_choice", url: null, retrievedAt: "2026-12-07" }],
+    };
+    render(<AlternativePicker {...props} />);
+    expect(screen.getByText("Saved current place", { exact: true })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Saved alternative 1" })).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Open Saved alternative 1 in Google Maps" });
+    expect(new URL(link.getAttribute("href")!).searchParams.get("query_place_id")).toBe(
+      "saved_choice",
+    );
+    expect(screen.queryByText("Saved Google place", { exact: true })).toBeNull();
+    expect(network).not.toHaveBeenCalled();
+  });
+});

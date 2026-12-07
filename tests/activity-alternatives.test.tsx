@@ -208,21 +208,32 @@ describe("demo alternative fixtures", () => {
     ["Paris, France", "EUR"],
     ["Tokyo, Japan", "JPY"],
   ] as const)(
-    "uses two or three distinct existing sample candidates per stop in %s",
+    "uses two or three unscheduled, distinct sample candidates per stop in %s",
     (destination, currency) => {
       const trip = makeDemoTrip({ ...defaultTripInput(), destination, currency })!;
       expect(itinerarySchema.safeParse(trip).success).toBe(true);
       const candidates = demoCandidates(destination, true)!.candidates;
-      for (const activity of trip.days.flatMap((day) => day.activities)) {
+      const activities = trip.days.flatMap((day) => day.activities);
+      const scheduledIds = new Set(activities.map((activity) => activity.placeId));
+      const scheduledNames = new Set(
+        activities.map((activity) => activity.name.toLocaleLowerCase()),
+      );
+      for (const activity of activities) {
+        expect(activity.priceEstimate).toBeUndefined();
         expect(activity.alternatives!.length).toBeGreaterThanOrEqual(2);
         expect(activity.alternatives!.length).toBeLessThanOrEqual(3);
         const ids = activity.alternatives!.map((alternative) => alternative.placeId);
         expect(new Set(ids).size).toBe(ids.length);
         expect(ids).not.toContain(activity.placeId);
+        expect(
+          new Set(activity.alternatives!.map((place) => place.name.toLocaleLowerCase())).size,
+        ).toBe(ids.length);
         for (const alternative of activity.alternatives!) {
           const candidate = candidates.find((item) => item.id === alternative.placeId)!;
           expect(candidate).toBeTruthy();
           expect(alternative.name).toBe(candidate.name);
+          expect(scheduledIds.has(alternative.placeId)).toBe(false);
+          expect(scheduledNames.has(alternative.name.toLocaleLowerCase())).toBe(false);
           expect(alternative.googlePlaceId).toBeNull();
           expect(alternative.priceEstimate).toBeUndefined();
           expect(alternative.sources[0].provider).toBe("demo");
@@ -234,6 +245,151 @@ describe("demo alternative fixtures", () => {
           if (activity.category === "food") expect(alternative.category).toBe("food");
         }
       }
+      expect(mocks.api).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps the original default schedules, canonical IDs and sample costs", () => {
+    const samples = [
+      {
+        destination: "Lisbon, Portugal",
+        currency: "EUR",
+        key: "lisbon",
+        names: [
+          "Pastéis de Belém",
+          "Jerónimos Monastery",
+          "Belém riverside lunch",
+          "Belém Tower gardens",
+          "Praça do Comércio",
+          "Lisbon Cathedral",
+          "Alfama lunch",
+          "Miradouro de Santa Luzia",
+          "Jardim da Estrela",
+          "National Museum of Ancient Art",
+          "Santos neighborhood lunch",
+          "Time Out Market surroundings",
+        ],
+        starts: [
+          "09:00",
+          "10:15",
+          "12:15",
+          "14:00",
+          "09:00",
+          "10:20",
+          "11:50",
+          "13:35",
+          "09:00",
+          "10:40",
+          "13:10",
+          "14:55",
+        ],
+        durations: [45, 90, 75, 60, 50, 60, 75, 60, 70, 120, 75, 60],
+        costs: [800, 1800, 2200, 0, 0, 500, 2000, 0, 0, 1500, 2200, 1000],
+      },
+      {
+        destination: "Paris, France",
+        currency: "EUR",
+        key: "paris",
+        names: [
+          "Jardin du Luxembourg",
+          "Latin Quarter cafés",
+          "Île de la Cité",
+          "Seine riverside walk",
+          "Musée d'Orsay",
+          "Saint-Germain lunch",
+          "Jardin des Tuileries",
+          "Palais-Royal gardens",
+        ],
+        starts: [
+          "09:00",
+          "10:45",
+          "12:15",
+          "14:15",
+          "09:00",
+          "11:30",
+          "13:15",
+          "15:00",
+          "09:00",
+          "10:45",
+          "12:15",
+          "14:15",
+        ],
+        durations: [75, 60, 90, 60, 120, 75, 75, 60],
+        costs: [0, 1800, 0, 0, 1600, 2500, 0, 0],
+      },
+      {
+        destination: "Tokyo, Japan",
+        currency: "JPY",
+        key: "tokyo",
+        names: [
+          "Sensō-ji",
+          "Nakamise shopping street",
+          "Asakusa lunch",
+          "Sumida Park",
+          "Ueno Park",
+          "Tokyo National Museum",
+          "Ueno neighborhood lunch",
+          "Ameyoko",
+        ],
+        starts: [
+          "09:00",
+          "11:00",
+          "12:30",
+          "14:15",
+          "09:00",
+          "10:45",
+          "13:15",
+          "15:00",
+          "09:00",
+          "11:00",
+          "12:30",
+          "14:15",
+        ],
+        durations: [90, 60, 75, 60, 75, 120, 75, 60],
+        costs: [0, 1200, 2000, 0, 0, 1000, 1800, 1000],
+      },
+    ] as const;
+    for (const sample of samples) {
+      const trip = makeDemoTrip({
+        ...defaultTripInput(),
+        destination: sample.destination,
+        currency: sample.currency,
+      })!;
+      const activities = trip.days.flatMap((day) => day.activities);
+      expect(activities.map((activity) => activity.startTime)).toEqual(sample.starts);
+      expect(
+        activities.map((activity) => ({
+          name: activity.name,
+          placeId: activity.placeId,
+          duration: activity.duration,
+          cost: activity.cost,
+        })),
+      ).toEqual(
+        Array.from({ length: 12 }, (_, index) => {
+          const sourceIndex = index % sample.names.length;
+          return {
+            name: sample.names[sourceIndex],
+            placeId: `demo_${sample.key}_${sourceIndex}`,
+            duration: sample.durations[sourceIndex],
+            cost: sample.costs[sourceIndex],
+          };
+        }),
+      );
+    }
+  });
+
+  it("builds complete sample choices without provider or AI requests", () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(() => {
+      throw new Error("Demo generation must not make network requests.");
+    });
+    try {
+      for (const destination of ["Lisbon", "Paris", "Tokyo"]) {
+        expect(makeDemoTrip({ ...defaultTripInput(), destination })).not.toBeNull();
+      }
+      expect(fetch).not.toHaveBeenCalled();
+      expect(mocks.api).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+  });
 });

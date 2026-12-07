@@ -126,6 +126,63 @@ const destinations: Record<
         "Explore the market area and the shops around Cais do Sodré.",
       ],
     ],
+    // Extra choices never alter the seeded schedule. Coordinates and prices are illustrative.
+    alternativePlaces: [
+      [
+        "Manteigaria Chiado",
+        "food",
+        38.7107,
+        -9.1435,
+        45,
+        8,
+        "A sample pastry and coffee option in Chiado.",
+      ],
+      [
+        "A Brasileira do Chiado",
+        "food",
+        38.7108,
+        -9.142,
+        60,
+        18,
+        "A sample café option in Chiado.",
+      ],
+      [
+        "Cervejaria Ramiro",
+        "food",
+        38.7201,
+        -9.1359,
+        75,
+        35,
+        "A sample restaurant option on Avenida Almirante Reis.",
+      ],
+      [
+        "Castelo de São Jorge",
+        "culture",
+        38.7139,
+        -9.1335,
+        90,
+        18,
+        "A sample cultural visit on Lisbon's castle hill.",
+      ],
+      [
+        "Parque Eduardo VII",
+        "nature",
+        38.7286,
+        -9.1525,
+        60,
+        0,
+        "A sample outdoor walk in central Lisbon.",
+      ],
+      [
+        "Miradouro da Senhora do Monte",
+        "sightseeing",
+        38.7191,
+        -9.1328,
+        45,
+        0,
+        "A sample viewpoint stop in the Graça neighborhood.",
+      ],
+    ],
   },
   paris: {
     timezone: "Europe/Paris",
@@ -224,6 +281,25 @@ const destinations: Record<
         22,
         "A sample restaurant option near the Grands Boulevards.",
       ],
+      [
+        "Panthéon",
+        "culture",
+        48.8462,
+        2.3464,
+        90,
+        15,
+        "A sample cultural visit in the Latin Quarter.",
+      ],
+      ["Parc Monceau", "nature", 48.8796, 2.3089, 60, 0, "A sample garden walk in western Paris."],
+      [
+        "Place des Vosges",
+        "sightseeing",
+        48.8555,
+        2.3655,
+        60,
+        0,
+        "A sample square and arcade visit in the Marais.",
+      ],
     ],
   },
   tokyo: {
@@ -303,6 +379,7 @@ const destinations: Record<
         "Wander through the lively market streets.",
       ],
     ],
+    // Extra choices keep the daily sample schedule stable. Coordinates and prices are illustrative.
     alternativePlaces: [
       [
         "Asakusa Mugitoro",
@@ -340,6 +417,15 @@ const destinations: Record<
         75,
         300,
         "A sample garden visit in northern Tokyo.",
+      ],
+      [
+        "Kiyosumi Gardens",
+        "nature",
+        35.6813,
+        139.7988,
+        75,
+        150,
+        "A sample garden visit in the Kiyosumi neighborhood.",
       ],
     ],
   },
@@ -457,14 +543,27 @@ export function makeDemoTrip(input: TripInput): Itinerary | null {
   if (!data) return null;
   const key = Object.keys(destinations).find((key) => data.candidates[0].id.includes(`_${key}_`))!;
   const city = destinations[key];
+  const dates = tripDates(input.startDate, input.endDate);
+  const perDay = input.pace === "relaxed" ? 3 : 4;
+  // A choice already used on another day cannot replace a stop in this trip.
+  const scheduledIds = new Set(
+    dates.flatMap((_, dayIndex) =>
+      Array.from(
+        { length: perDay },
+        (_, index) => data.candidates[(dayIndex * 4 + index) % city.places.length].id,
+      ),
+    ),
+  );
+  const alternativeCandidates = data.candidates.filter(
+    (candidate) => !scheduledIds.has(candidate.id),
+  );
   const now = new Date().toISOString();
   return {
     id: crypto.randomUUID(),
     title: `${input.destination.split(",")[0]}, at your pace`,
     input,
     timezone: data.timezone,
-    days: tripDates(input.startDate, input.endDate).map((date, dayIndex) => {
-      const perDay = input.pace === "relaxed" ? 3 : 4;
+    days: dates.map((date, dayIndex) => {
       let cursor = 9 * 60;
       const base = (dayIndex * 4) % city.places.length;
       return {
@@ -495,7 +594,7 @@ export function makeDemoTrip(input: TripInput): Itinerary | null {
             openingHours: null,
             hours: null,
             sources: [candidate.source],
-            alternatives: sampleAlternatives(input, candidate, data.candidates),
+            alternatives: sampleAlternatives(input, candidate, alternativeCandidates),
           } satisfies Activity;
         }),
       };

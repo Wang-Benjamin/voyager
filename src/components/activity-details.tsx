@@ -68,11 +68,13 @@ export function ActivityDetails({
   trip,
   onClose,
   onEdit,
+  onChooseAlternative,
 }: {
   activity: Activity;
   trip: Itinerary;
   onClose: () => void;
   onEdit?: () => void;
+  onChooseAlternative?: () => void;
 }) {
   const [details, setDetails] = useState<PlaceDetails | null>(null);
   const [reviews, setReviews] = useState(false);
@@ -360,12 +362,19 @@ export function ActivityDetails({
             </>
           ) : null}
         </div>
-        {onEdit ? (
+        {onEdit || onChooseAlternative ? (
           <div className="dialog-actions">
-            <Button variant="secondary" onClick={onEdit}>
-              <Pencil size={16} />
-              Edit activity
-            </Button>
+            {onChooseAlternative ? (
+              <Button variant="secondary" onClick={onChooseAlternative}>
+                Choose alternative
+              </Button>
+            ) : null}
+            {onEdit ? (
+              <Button variant="secondary" onClick={onEdit}>
+                <Pencil size={16} />
+                Edit activity
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>
