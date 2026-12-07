@@ -24,6 +24,41 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 describe("atomic planning quotas", () => {
+  it.each([
+    { label: "default", value: undefined },
+    { label: "configured", value: "80" },
+    { label: "capped", value: "800" },
+  ])(
+    "permits the 80th daily request and rejects the 81st with $label limits",
+    async ({ value }) => {
+      vi.stubEnv("LLM_DAILY_LIMIT", value);
+      await store.transaction(async (tx) => {
+        tx.set("usage", dayKey(), { count: 79 });
+      });
+      await consumePlanningQuota();
+      await expect(consumePlanningQuota()).rejects.toHaveProperty("code", "QUOTA_REACHED");
+      expect(await store.get("usage", dayKey())).toMatchObject({ count: 80 });
+      expect((await store.get<{ starts: number[] }>("usage", "llm_rate"))?.starts).toHaveLength(1);
+    },
+  );
+  it.each([
+    { label: "default", value: undefined },
+    { label: "configured", value: "25" },
+    { label: "capped", value: "250" },
+  ])(
+    "permits the 25th rolling-minute request and rejects the 26th with $label limits",
+    async ({ value }) => {
+      vi.stubEnv("LLM_MINUTE_LIMIT", value);
+      const now = Date.now();
+      await store.transaction(async (tx) => {
+        tx.set("usage", "llm_rate", { starts: Array.from({ length: 24 }, () => now - 1000) });
+      });
+      await consumePlanningQuota();
+      await expect(consumePlanningQuota()).rejects.toHaveProperty("code", "QUOTA_REACHED");
+      expect(await store.get("usage", dayKey())).toMatchObject({ count: 1 });
+      expect((await store.get<{ starts: number[] }>("usage", "llm_rate"))?.starts).toHaveLength(25);
+    },
+  );
   it("limits concurrent reservations and charges daily and rolling allowances exactly once", async () => {
     const results = await Promise.allSettled(
       Array.from({ length: 8 }, () => consumePlanningQuota()),
