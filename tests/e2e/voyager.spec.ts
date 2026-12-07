@@ -1,4 +1,4 @@
-import { test, expect, type Page, type BrowserContext } from "@playwright/test";
+import { test as base, expect, type Page, type BrowserContext } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { randomUUID } from "node:crypto";
 import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
@@ -6,19 +6,28 @@ import { clock, minutes, toItinerary } from "../../src/lib/domain/itinerary";
 import { dateAfter, localToday } from "../../src/lib/domain/planning";
 import { type Itinerary, type Plan } from "../../src/lib/domain/schema";
 
+const test = base.extend({
+  extraHTTPHeaders: async ({ extraHTTPHeaders }, provideHeaders) => {
+    // Keep independent tests from sharing localhost's per-IP authentication allowance.
+    // All browser contexts within one test still share the same simulated client IP.
+    const address = randomUUID().replaceAll("-", "").match(/.{4}/g)!.slice(0, 6).join(":");
+    await provideHeaders({ ...extraHTTPHeaders, "X-Forwarded-For": `2001:db8:${address}` });
+  },
+});
+
 const unique = () => `Traveler_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
 async function register(context: BrowserContext, username = unique()) {
   const response = await context.request.post("/api/auth", {
     data: { username, email: `${username}@example.test`, password: "Disposable-test-12345" },
   });
-  expect(response.ok()).toBeTruthy();
+  await expect(response).toBeOK();
   return (await response.json()).profile as { uid: string; username: string };
 }
 async function saveFixture(context: BrowserContext) {
   const response = await context.request.post("/api/plans", {
     data: { itinerary: makeDemoTrip(defaultTripInput()), mutationId: randomUUID() },
   });
-  expect(response.ok()).toBeTruthy();
+  await expect(response).toBeOK();
   return (await response.json()).plan as Plan;
 }
 async function fillTrip(page: Page) {
