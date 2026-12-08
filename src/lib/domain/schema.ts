@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { pruneTransferModes } from "./commute";
+import { officialPriceSourceUrlSchema, officialTicketQuoteSchema } from "./official-ticket-price";
 
 export const currencies = [
   "USD",
@@ -111,18 +113,58 @@ export const priceLevelSchema = z.enum([
   "PRICE_LEVEL_EXPENSIVE",
   "PRICE_LEVEL_VERY_EXPENSIVE",
 ]);
-export const activitySchema = z
+const priceEstimateFields = {
+  min: z.number().int().nonnegative().max(1000000000),
+  max: z.number().int().nonnegative().max(1000000000),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  estimatedAt: z.iso.datetime(),
+  method: z.literal("ai"),
+};
+export const priceEstimateSchema = z
+  .discriminatedUnion("scope", [
+    z
+      .object({
+        ...priceEstimateFields,
+        basis: z.enum(["person", "group"]),
+        scope: z.literal("city-category"),
+      })
+      .strict(),
+    z
+      .object({
+        ...priceEstimateFields,
+        basis: z.literal("person"),
+        scope: z.literal("official-menu"),
+        sourceUrl: officialPriceSourceUrlSchema,
+      })
+      .strict(),
+    z
+      .object({
+        ...priceEstimateFields,
+        basis: z.enum(["person", "group"]),
+        scope: z.literal("official-website"),
+        sourceUrl: officialPriceSourceUrlSchema,
+      })
+      .strict(),
+  ])
+  .refine((estimate) => estimate.max >= estimate.min, "Invalid AI price estimate range.")
+  .refine(
+    (estimate) => estimate.scope !== "official-menu" || estimate.min === estimate.max,
+    "A menu estimate must be one per-person amount.",
+  )
+  .refine(
+    (estimate) => estimate.scope !== "official-website" || estimate.min === estimate.max,
+    "A website estimate must be one amount.",
+  );
+export const activityPlaceSchema = z
   .object({
-    keepPlaceAndTime: z.boolean().optional(),
-    id: z.string().min(1).max(100),
     name: z.string().trim().min(1, "Name the activity.").max(160),
     description: z.string().trim().max(1000),
     category: z.enum(activityCategories),
-    startTime: timeSchema,
-    duration: z.number().int().min(5).max(720),
     cost: z.number().int().nonnegative().max(1000000000).nullable(),
     costRange: costRangeSchema.nullable().optional(),
     priceLevel: priceLevelSchema.nullable().optional(),
+    priceEstimate: priceEstimateSchema.optional(),
+    officialTicket: officialTicketQuoteSchema.optional(),
     costBasis: z.enum(["person", "group"]),
     costStatus: z.enum(["estimated", "unknown", "source", "user"]),
     address: z.string().max(300),
@@ -134,14 +176,48 @@ export const activitySchema = z
     sources: z.array(sourceSchema).max(4),
   })
   .strict();
+export const activityAlternativeSchema = activityPlaceSchema.extend({
+  placeId: z.string().min(1).max(300),
+  recommendationReason: z.string().trim().min(1).max(500),
+});
+export const activitySchema = activityPlaceSchema.extend({
+  keepPlaceAndTime: z.boolean().optional(),
+  id: z.string().min(1).max(100),
+  startTime: timeSchema,
+  duration: z.number().int().min(5).max(720),
+  alternatives: z
+    .array(activityAlternativeSchema)
+    .max(3)
+    .refine(
+      (alternatives) =>
+        new Set(alternatives.map((place) => place.googlePlaceId ?? place.placeId)).size ===
+        alternatives.length,
+      "Choose different alternative places.",
+    )
+    .optional(),
+});
 export const daySchema = z
   .object({
     id: z.string().min(1).max(100),
     date: dateSchema,
     title: z.string().max(120),
     activities: z.array(activitySchema).max(12),
+    transport: z.enum(transportModes).optional(),
+    transferModes: z
+      .array(
+        z
+          .object({
+            fromId: z.string().min(1).max(100),
+            toId: z.string().min(1).max(100),
+            mode: z.enum(transportModes),
+          })
+          .strict(),
+      )
+      .max(11)
+      .optional(),
   })
-  .strict();
+  .strict()
+  .transform((day) => pruneTransferModes(day));
 export const itinerarySchema = z
   .object({
     id: z.string().min(1).max(100),
@@ -193,6 +269,8 @@ export const itinerarySchema = z
   });
 
 export type TripInput = z.infer<typeof tripInputSchema>;
+export type PriceEstimate = z.infer<typeof priceEstimateSchema>;
+export type ActivityAlternative = z.infer<typeof activityAlternativeSchema>;
 export type Activity = z.infer<typeof activitySchema>;
 export type TripDay = z.infer<typeof daySchema>;
 export type Itinerary = z.infer<typeof itinerarySchema>;

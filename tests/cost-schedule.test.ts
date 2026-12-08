@@ -166,7 +166,7 @@ describe("local reorder checks", () => {
     const [first, second] = current.days[0].activities;
     const routes = [{ fromId: second.id, toId: first.id, minutes: 45, meters: 3000 }];
     const moved = reflowDay([{ ...second, duration: 60 }, first], "09:00", routes);
-    expect(moved[1].startTime).toBe("10:45");
+    expect(moved[1].startTime).toBe("10:50");
     const proposed = structuredClone(current);
     proposed.days[0].activities = reflowDay([second, first], "23:00");
     expect(

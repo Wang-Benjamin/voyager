@@ -12,6 +12,10 @@ import {
 import { repository } from "./repository";
 import { AppError } from "./errors";
 import { requireProfile, type RequestUser } from "./session";
+import { isDemo } from "./config";
+import { enrichMissingPrices } from "./price-estimates";
+
+type PriceOptions = { signal?: AbortSignal; requestId?: string };
 
 export function canRead(plan: Plan, uid: string) {
   return Boolean(plan.members[uid]);
@@ -42,15 +46,25 @@ export async function createPlan(
   itinerary: Itinerary,
   user: RequestUser,
   requestId: string,
+  options: PriceOptions = {},
 ): Promise<Plan> {
   const profile = requireProfile(user);
   const receipt = createHash("sha256").update(`${user.uid}:${requestId}`).digest("hex");
   const id = `trip_${receipt.slice(0, 32)}`;
+  const saved = await repository().get<Plan>("plans", id);
+  if (saved) return saved;
+  const validated = itinerarySchema.parse(itinerary);
+  const clean = isDemo()
+    ? validated
+    : await enrichMissingPrices(validated, {
+        ...options,
+        privateValues: [profile.username, profile.email],
+      });
+  options.signal?.throwIfAborted();
   return repository().transaction(async (tx) => {
     const exists = await tx.get<Plan>("plans", id);
     if (exists) return exists;
     const now = new Date().toISOString();
-    const clean = itinerarySchema.parse(itinerary);
     const plan: Plan = {
       ...clean,
       id,
@@ -121,13 +135,24 @@ export async function updatePlan(
   user: RequestUser,
   expectedRevision: number,
   mutationId: string,
+  options: PriceOptions = {},
 ) {
-  requireProfile(user);
+  const profile = requireProfile(user);
+  const current = await readPlan(id, user);
+  const preflight = updatedPlan(current, itinerary, user.uid, expectedRevision, mutationId);
+  if (preflight === current) return current;
+  const clean = isDemo()
+    ? itinerary
+    : await enrichMissingPrices(itinerarySchema.parse(itinerary), {
+        ...options,
+        privateValues: [profile.username, profile.email],
+      });
+  options.signal?.throwIfAborted();
   return repository().transaction(async (tx) => {
     const plan = await tx.get<Plan>("plans", id);
     if (!plan || !canRead(plan, user.uid))
       throw new AppError(404, "PLAN_NOT_FOUND", "This trip is no longer available.");
-    const changed = updatedPlan(plan, itinerary, user.uid, expectedRevision, mutationId);
+    const changed = updatedPlan(plan, clean, user.uid, expectedRevision, mutationId);
     tx.set("plans", id, changed);
     return changed;
   });

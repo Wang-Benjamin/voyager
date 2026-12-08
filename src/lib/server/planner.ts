@@ -1,7 +1,6 @@
 import "server-only";
 import { googleRoute, haversine } from "./google";
 import { placePricing } from "./place-pricing";
-import { z } from "zod";
 import { demoCandidates, makeDemoTrip } from "../domain/demo";
 import { checkAppointments, clock, minutes, minorDigits, toMinor } from "../domain/itinerary";
 import {
@@ -48,6 +47,13 @@ import { retryRateLimit } from "./rate-limit-retry";
 import { planningModels, coolDownModel } from "./planning-models";
 import { basicPlan } from "./basic-planner";
 import { fitPlaceSchedule } from "./place-schedule";
+import { activityRecommendations } from "./activity-recommendations";
+import { enrichMissingPrices } from "./price-estimates";
+import { enrichOfficialTicketPrices } from "./official-ticket-enrichment";
+import type {
+  OfficialMenuEvidence,
+  OfficialWebsiteEvidence,
+} from "../domain/official-ticket-price";
 import {
   coffeeGoal,
   replaceCoffeeGoal,
@@ -74,6 +80,7 @@ type GenerationOptions = {
   signal?: AbortSignal;
   requestId?: string;
   privateValues?: string[];
+  deadlineAt?: number;
 };
 class InvalidModelOutput extends Error {}
 type Completion = { choices?: { message?: { content?: string | null } }[]; model?: string };
@@ -186,7 +193,7 @@ async function askModel(
   const completedPreviews: PlanningPreview[] = [];
   const tripDateList = tripDates(input.startDate, input.endDate);
   const budget = toMinor(input.budget, input.currency);
-  const batchSize = 3;
+  const batchSize = !context && input.pace === "intensive" ? 2 : 3;
   const batchCount = Math.ceil(dates.length / batchSize);
   const candidateNames = new Map(candidates.map((place) => [place.id, place.name]));
 
@@ -282,7 +289,7 @@ async function askModel(
                         json_schema: {
                           name: "itinerary",
                           strict: true,
-                          schema: z.toJSONSchema(prepared.schema),
+                          schema: prepared.jsonSchema,
                         },
                       },
                       provider,
@@ -341,6 +348,14 @@ async function askModel(
                         description: prose(activity.description, day.date).slice(0, 1000),
                         candidateId:
                           prepared.aliases.get(activity.candidateId)?.id ?? activity.candidateId,
+                        ...(activity.alternatives && {
+                          alternatives: activity.alternatives.map((alternative) => ({
+                            ...alternative,
+                            candidateId:
+                              prepared.aliases.get(alternative.candidateId)?.id ??
+                              alternative.candidateId,
+                          })),
+                        }),
                       })),
                     })),
                   };
@@ -490,6 +505,9 @@ function activityFromPlace(
     "description" | "startTime" | "duration" | "cost" | "costBasis"
   >,
 ): Activity {
+  const pricing = placePricing(candidate);
+  const useSourcePrice =
+    candidate.source.provider === "google" || pricing.cost !== null || Boolean(pricing.costRange);
   return {
     id: crypto.randomUUID(),
     name: candidate.name,
@@ -501,7 +519,7 @@ function activityFromPlace(
     costBasis: item.costBasis,
     costStatus:
       item.cost === null || candidate.source.provider === "google" ? "unknown" : "estimated",
-    ...(candidate.source.provider === "google" ? placePricing(candidate) : {}),
+    ...(useSourcePrice ? pricing : {}),
     address: candidate.address,
     location: candidate.location,
     placeId: candidate.id,
@@ -519,6 +537,9 @@ function hydrate(
   allowScheduleFallback = true,
 ): Itinerary["days"] {
   const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+  const scheduledIds = new Set(
+    output.days.flatMap((day) => day.activities.map((item) => item.candidateId)),
+  );
   const days = output.days.map((day) => ({
     id: existing?.days.find((old) => old.date === day.date)?.id ?? crypto.randomUUID(),
     date: day.date,
@@ -530,7 +551,16 @@ function hydrate(
       }),
       day.date,
       input,
-    ),
+    ).map((activity) => ({
+      ...activity,
+      alternatives: activityRecommendations(
+        activity,
+        day.activities.find((item) => item.candidateId === activity.placeId)?.alternatives,
+        candidates,
+        scheduledIds,
+        day.date,
+      ),
+    })),
   }));
   if (allowScheduleFallback && days.some((day) => !day.activities.length)) {
     const replacements = hydrate(basicPlan(input, candidates), candidates, input, existing, false);
@@ -625,7 +655,7 @@ async function buildTrip(input: TripInput, options: GenerationOptions = {}): Pro
     else limitations.push(note);
   }
   const now = new Date().toISOString();
-  return itinerarySchema.parse({
+  const itinerary = itinerarySchema.parse({
     id: crypto.randomUUID(),
     title: `${input.destination.split(",")[0]}, at your pace`,
     input,
@@ -640,6 +670,27 @@ async function buildTrip(input: TripInput, options: GenerationOptions = {}): Pro
     revision: 0,
     createdAt: now,
     updatedAt: now,
+  });
+  const remainingPriceTime = () =>
+    options.deadlineAt === undefined
+      ? undefined
+      : Math.max(1, options.deadlineAt - performance.now() - 1500);
+  const remaining = remainingPriceTime();
+  const menuEvidence = new Map<string, OfficialMenuEvidence>();
+  const websiteEvidence = new Map<string, OfficialWebsiteEvidence>();
+  const priced = await enrichOfficialTicketPrices(itinerary, {
+    signal: options.signal,
+    requestId: options.requestId,
+    timeBudgetMs: remaining === undefined ? 18000 : Math.min(18000, Math.max(0, remaining - 8000)),
+    officialWebsites: collection.officialWebsites,
+    menuEvidence,
+    websiteEvidence,
+  });
+  return enrichMissingPrices(priced, {
+    ...options,
+    timeBudgetMs: remainingPriceTime(),
+    menuEvidence,
+    websiteEvidence,
   });
 }
 export async function generateTrip(
@@ -658,6 +709,7 @@ export async function generateTrip(
       ...options,
       signal,
       requestId,
+      deadlineAt: started + 115000,
       onProgress(next) {
         const now = performance.now();
         stages[stage] += now - stageStarted;

@@ -18,6 +18,7 @@ export function ProposalDialog({
   busy,
   error,
   manual,
+  timing,
   scheduleIssues,
   onRefine,
 }: {
@@ -31,6 +32,7 @@ export function ProposalDialog({
   busy: boolean;
   error?: string;
   manual?: boolean;
+  timing?: boolean;
   scheduleIssues?: Warning[];
   onRefine?: (text: string, signal: AbortSignal) => Promise<boolean | string>;
 }) {
@@ -64,7 +66,13 @@ export function ProposalDialog({
     : warnings(proposed).filter((warning) => !warning.dayId || dayIds.includes(warning.dayId));
   return (
     <Modal
-      title={manual ? "Review the new order" : "Review itinerary changes"}
+      title={
+        timing
+          ? "Review travel times"
+          : manual
+            ? "Review the new order"
+            : "Review itinerary changes"
+      }
       description={review && Object.values(review).some((d) => d.walking) ? undefined : summary}
       onClose={close}
       busy={busy}

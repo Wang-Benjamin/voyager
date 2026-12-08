@@ -167,6 +167,11 @@ export function ActivityEditor({
     );
     const location =
       resolved?.location ?? (identityChanged && unchangedCoordinates ? null : coords);
+    const sameRecommendation =
+      activity &&
+      !identityChanged &&
+      values.category === activity.category &&
+      (!resolved || resolved.id === activity.placeId);
     const updated: Activity = {
       id: activity?.id ?? crypto.randomUUID(),
       ...(activity?.keepPlaceAndTime && { keepPlaceAndTime: true }),
@@ -195,6 +200,20 @@ export function ActivityEditor({
         identityChanged || !activity
           ? [{ provider: "user", id: "manual", url: null, retrievedAt: new Date().toISOString() }]
           : activity.sources,
+      ...(sameRecommendation && activity.priceEstimate
+        ? { priceEstimate: activity.priceEstimate }
+        : {}),
+      ...(activity &&
+      !identityChanged &&
+      (!resolved || resolved.id === activity.placeId) &&
+      (!activity.officialTicket?.freeVisit ||
+        (values.category === activity.category && values.description === activity.description)) &&
+      activity.officialTicket?.visitDate === trip.days.find((day) => day.id === values.dayId)?.date
+        ? { officialTicket: activity.officialTicket }
+        : {}),
+      ...(sameRecommendation && activity.alternatives
+        ? { alternatives: activity.alternatives }
+        : {}),
     };
     if (resolved) {
       updated.placeId = resolved.id;

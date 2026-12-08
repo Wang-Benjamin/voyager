@@ -8,7 +8,11 @@ import {
   type RouteLeg,
   type TripInput,
   type Warning,
+  type TripDay,
+  type PriceEstimate,
 } from "./schema";
+import { estimateCommute, transferModeFor, COMMUTE_HEURISTICS } from "./commute";
+import { officialPriceLabel, type OfficialTicketQuote } from "./official-ticket-price";
 
 export function minorDigits(currency: string) {
   return (
@@ -41,24 +45,88 @@ export function durationLabel(value: number) {
   const m = value % 60;
   return h ? `${h}h${m ? ` ${m}m` : ""}` : `${m} min`;
 }
-type ActivityPrice = Pick<
+export type ActivityPrice = Pick<
   Activity,
-  "cost" | "costRange" | "costBasis" | "costStatus" | "priceLevel"
+  | "cost"
+  | "costRange"
+  | "costBasis"
+  | "costStatus"
+  | "priceLevel"
+  | "priceEstimate"
+  | "officialTicket"
 >;
-export function activityCost(activity: ActivityPrice, travelers: number) {
-  const cost = activity.cost ?? activity.costRange?.min ?? null;
-  return cost === null ? null : cost * (activity.costBasis === "person" ? travelers : 1);
+export type ActivityPriceSource = "user" | "source" | "official" | "ai" | "estimated" | "unknown";
+
+/** An official quote applies to its visit date; checkedAt records when it was obtained. */
+export function usableOfficialTicket(
+  activity: Pick<Activity, "officialTicket">,
+  visitDate?: string,
+): OfficialTicketQuote | null {
+  const quote = activity.officialTicket;
+  return quote && (visitDate === undefined || quote.visitDate === visitDate) ? quote : null;
 }
-export function activityCostRange(activity: ActivityPrice, travelers: number, currency: string) {
-  const factor = activity.costBasis === "person" ? travelers : 1;
-  if (activity.cost !== null)
+
+export function estimateAmount(estimate: Pick<PriceEstimate, "min" | "max">): number {
+  return Math.round((estimate.min + estimate.max) / 2);
+}
+
+export function activityPriceSource(
+  activity: ActivityPrice,
+  visitDate?: string,
+): ActivityPriceSource {
+  if (activity.costStatus === "user" && activity.cost != null) return "user";
+  if (activity.costRange || activity.priceLevel === "PRICE_LEVEL_FREE") return "source";
+  if (activity.costStatus === "source" && activity.cost != null) return "source";
+  if (usableOfficialTicket(activity, visitDate)) return "official";
+  if (activity.priceEstimate) return "ai";
+  return activity.cost != null ? "estimated" : "unknown";
+}
+
+export function activityPriceBasis(
+  activity: ActivityPrice,
+  visitDate?: string,
+): Activity["costBasis"] {
+  const source = activityPriceSource(activity, visitDate);
+  if (source === "official") return "person";
+  return source === "ai" ? activity.priceEstimate!.basis : activity.costBasis;
+}
+
+export function activityCost(activity: ActivityPrice, travelers: number, visitDate?: string) {
+  const range = activityCostRange(activity, travelers, "", visitDate);
+  return range?.min ?? null;
+}
+export function activityCostRange(
+  activity: ActivityPrice,
+  travelers: number,
+  currency: string,
+  visitDate?: string,
+) {
+  const source = activityPriceSource(activity, visitDate);
+  const factor = activityPriceBasis(activity, visitDate) === "person" ? travelers : 1;
+  if (source === "user")
+    return { min: activity.cost! * factor, max: activity.cost! * factor, currency };
+  if (source === "source" && activity.costRange)
+    return {
+      min: activity.costRange.min * factor,
+      max: activity.costRange.max === null ? null : activity.costRange.max * factor,
+      currency: activity.costRange.currency,
+    };
+  if (source === "source" && activity.priceLevel === "PRICE_LEVEL_FREE")
+    return { min: 0, max: 0, currency };
+  if (source === "official") {
+    const quote = activity.officialTicket!;
+    if (quote.amount === 0 && quote.freeVisit)
+      return { min: 0, max: 0, currency: currency || quote.currency };
+    return { min: quote.amount * factor, max: quote.amount * factor, currency: quote.currency };
+  }
+  if (source === "ai") {
+    const estimate = activity.priceEstimate!;
+    const amount = estimateAmount(estimate) * factor;
+    return { min: amount, max: amount, currency: estimate.currency };
+  }
+  if (activity.cost != null)
     return { min: activity.cost * factor, max: activity.cost * factor, currency };
-  if (!activity.costRange) return null;
-  return {
-    min: activity.costRange.min * factor,
-    max: activity.costRange.max === null ? null : activity.costRange.max * factor,
-    currency: activity.costRange.currency,
-  };
+  return null;
 }
 export function moneyRange(min: number, max: number | null, currency: string) {
   return max === null
@@ -74,14 +142,38 @@ const priceLevels = {
   PRICE_LEVEL_EXPENSIVE: "Expensive",
   PRICE_LEVEL_VERY_EXPENSIVE: "Very expensive",
 };
-export function activityCostLabel(activity: ActivityPrice, travelers: number, currency: string) {
-  const range = activityCostRange(activity, travelers, currency);
+export function activityCostLabel(
+  activity: ActivityPrice,
+  travelers: number,
+  currency: string,
+  visitDate?: string,
+) {
+  const source = activityPriceSource(activity, visitDate);
+  const range = activityCostRange(activity, travelers, currency, visitDate);
   if (!range)
     return activity.priceLevel
       ? `${priceLevels[activity.priceLevel]} · price unavailable`
       : "Price unavailable";
-  if (range.min === 0 && range.max === 0) return "Free";
-  return `${moneyRange(range.min, range.max, range.currency)}${range.currency !== currency ? ` ${range.currency}` : ""}${activity.costStatus === "estimated" || activity.costRange ? " est." : ""} · ${travelers === 1 ? "1 traveler" : `group of ${travelers}`}`;
+  if (
+    source === "official" &&
+    activity.officialTicket?.amount === 0 &&
+    activity.officialTicket.freeVisit
+  )
+    return activity.officialTicket.freeVisit === "admission" ? "Free admission" : "Free to view";
+  if (range.min === 0 && range.max === 0 && source !== "ai" && source !== "official") return "Free";
+  const estimateLabel =
+    source === "official"
+      ? ` official ${officialPriceLabel(activity.officialTicket?.kind)}`
+      : source === "ai"
+        ? activity.priceEstimate?.scope === "official-menu"
+          ? " menu estimate"
+          : activity.priceEstimate?.scope === "official-website"
+            ? " website estimate"
+            : " estimate"
+        : source === "estimated" || (source === "source" && activity.costRange)
+          ? " est."
+          : "";
+  return `${moneyRange(range.min, range.max, range.currency)}${range.currency !== currency ? ` ${range.currency}` : ""}${estimateLabel} · ${travelers === 1 ? "1 traveler" : `group of ${travelers}`}`;
 }
 export function totals(trip: Itinerary) {
   const estimates = trip.days.map((day) => {
@@ -89,7 +181,12 @@ export function totals(trip: Itinerary) {
     let max: number | null = 0;
     let unknown = 0;
     for (const activity of day.activities) {
-      const range = activityCostRange(activity, trip.input.travelers, trip.input.currency);
+      const range = activityCostRange(
+        activity,
+        trip.input.travelers,
+        trip.input.currency,
+        day.date,
+      );
       if (!range || range.currency !== trip.input.currency) {
         unknown++;
         continue;
@@ -119,7 +216,11 @@ export function totals(trip: Itinerary) {
     budget,
   };
 }
-export function warnings(trip: Itinerary, routes: RouteLeg[] = []): Warning[] {
+export function warnings(
+  trip: Itinerary,
+  routes: RouteLeg[] = [],
+  includeEstimates = false,
+): Warning[] {
   const result: Warning[] = [];
   const costs = totals(trip);
   if (costs.total > costs.budget)
@@ -159,6 +260,15 @@ export function warnings(trip: Itinerary, routes: RouteLeg[] = []): Warning[] {
         });
       if (next) {
         const leg = routes.find((route) => route.fromId === activity.id && route.toId === next.id);
+        const estimate = estimateCommute(
+          activity,
+          next,
+          transferModeFor(day, activity.id, next.id, trip.input.transport),
+        );
+        const useEstimates =
+          includeEstimates || Boolean(day.transferModes?.length || day.transport);
+        const travel = leg?.minutes ?? (useEstimates ? estimate.minutes : null);
+        const buffer = useEstimates ? estimate.bufferMinutes : 0;
         if (end > minutes(next.startTime))
           result.push({
             code: "overlap",
@@ -166,12 +276,12 @@ export function warnings(trip: Itinerary, routes: RouteLeg[] = []): Warning[] {
             activityId: activity.id,
             message: `${activity.name} overlaps with ${next.name}.`,
           });
-        else if (leg && end + leg.minutes > minutes(next.startTime))
+        else if (travel !== null && end + travel + buffer > minutes(next.startTime))
           result.push({
             code: "travel",
             dayId: day.id,
             activityId: activity.id,
-            message: `Allow about ${leg.minutes} minutes to reach ${next.name}.`,
+            message: `Allow about ${travel} minutes to reach ${next.name}${buffer ? `, plus a ${buffer}-minute buffer` : ""}.`,
           });
       }
       if (activity.hours) {
@@ -204,6 +314,7 @@ export function reflowDay(
   start = activities[0]?.startTime ?? "09:00",
   routes: RouteLeg[] = [],
   transport?: TripInput["transport"],
+  transferModes?: TripDay["transferModes"],
 ): Activity[] {
   let cursor = minutes(start);
   return activities.map((activity, index) => {
@@ -211,20 +322,16 @@ export function reflowDay(
     const next = activities[index + 1];
     const leg =
       next && routes.find((route) => route.fromId === activity.id && route.toId === next.id);
-    let travel = leg?.minutes ?? 0;
-    if (!leg && transport && activity.location && next?.location) {
-      const a = activity.location;
-      const b = next.location;
-      const rad = Math.PI / 180;
-      const arc =
-        Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 +
-        Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lng - a.lng) * rad) / 2) ** 2;
-      const meters = 6371000 * 2 * Math.atan2(Math.sqrt(arc), Math.sqrt(Math.max(0, 1 - arc)));
-      travel = Math.ceil(
-        (meters * 1.3) / { walk: 75, bicycle: 200, drive: 500, transit: 300 }[transport],
-      );
-    }
-    cursor += activity.duration + Math.max(20, travel);
+    const estimate =
+      next && transport
+        ? estimateCommute(
+            activity,
+            next,
+            transferModeFor({ activities, transferModes }, activity.id, next.id, transport),
+          )
+        : null;
+    const travel = leg?.minutes ?? estimate?.minutes ?? 0;
+    cursor += activity.duration + Math.max(20, travel + COMMUTE_HEURISTICS.bufferMinutes);
     return changed;
   });
 }

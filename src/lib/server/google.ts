@@ -87,6 +87,27 @@ function external(value: string | undefined) {
     return null;
   }
 }
+
+export async function googleOfficialWebsite(placeId: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const key = required("GOOGLE_MAPS_SERVER_API_KEY");
+  await consumeQuota("google_details", limit("GOOGLE_PLACES_DETAILS_MONTHLY_LIMIT", 700), "month");
+  signal.throwIfAborted();
+  const place = googleData(
+    googlePlaceSchema.pick({ id: true, websiteUri: true }),
+    await providerJson<unknown>(
+      `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`,
+      { headers: { "X-Goog-Api-Key": key, "X-Goog-FieldMask": "id,websiteUri" }, signal },
+      6000,
+    ),
+  );
+  signal.throwIfAborted();
+  if (place.id !== placeId || place.websiteUri?.includes(key)) return null;
+  const website = external(place.websiteUri);
+  if (!website) return null;
+  const url = new URL(website);
+  return url.username || url.password || url.port || url.href.length > 2048 ? null : url.href;
+}
 function withoutGoogleListing(
   activity: Activity,
   message: string,
@@ -264,6 +285,7 @@ export async function googleRoute(
   requireMeasurements = false,
   signal?: AbortSignal,
 ): Promise<RouteResult> {
+  signal?.throwIfAborted();
   if (activities.length < 2 || activities.some((activity) => !activity.location))
     return {
       path: [],
@@ -293,7 +315,9 @@ export async function googleRoute(
   const paths: Location[][] = [];
   const legs: RouteLeg[] = [];
   for (const batch of batches) {
+    signal?.throwIfAborted();
     await consumeQuota("google_routes", limit("GOOGLE_ROUTES_MONTHLY_LIMIT", 7000), "month");
+    signal?.throwIfAborted();
     const point = (activity: Pick<Activity, "id" | "location">) => ({
       location: { latLng: { latitude: activity.location!.lat, longitude: activity.location!.lng } },
     });
@@ -320,6 +344,7 @@ export async function googleRoute(
         computeAlternativeRoutes: false,
       }),
     });
+    signal?.throwIfAborted();
     const route = result.routes?.[0];
     if (
       !route?.polyline?.encodedPolyline ||

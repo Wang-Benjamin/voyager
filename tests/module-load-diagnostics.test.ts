@@ -29,7 +29,11 @@ beforeAll(() => {
     'throw new Error("SDK code must not execute")',
   );
   mkdirSync(join(root, ".next", "node_modules"), { recursive: true });
-  symlinkSync(sdk, join(root, ".next", "node_modules", "firebase-admin-0123456789abcdef"), "dir");
+  symlinkSync(
+    sdk,
+    join(root, ".next", "node_modules", "firebase-admin-0123456789abcdef"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 beforeEach(() => {

@@ -2,15 +2,20 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { defaultTripInput, makeDemoTrip, demoCandidates } from "@/lib/domain/demo";
 import { tripDates } from "@/lib/domain/schema";
 import { dateAfter } from "@/lib/domain/planning";
-import { toMinor } from "@/lib/domain/itinerary";
+import { activityCostLabel, toMinor } from "@/lib/domain/itinerary";
 import { generateTrip, reviseTrip } from "@/lib/server/planner";
 import { googleDetails } from "@/lib/server/google";
 import { retrievePlaces } from "@/lib/server/places";
 import { consumePlanningQuota, consumeQuota } from "@/lib/server/quotas";
 import { AppError } from "@/lib/server/errors";
 import { planningModels, coolDownModel } from "@/lib/server/planning-models";
+import { enrichMissingPrices } from "@/lib/server/price-estimates";
 
 vi.mock("@/lib/server/places", () => ({ retrievePlaces: vi.fn() }));
+vi.mock("@/lib/server/price-estimates", () => ({ enrichMissingPrices: vi.fn() }));
+vi.mock("@/lib/server/official-ticket-enrichment", () => ({
+  enrichOfficialTicketPrices: vi.fn(async (trip) => trip),
+}));
 vi.mock("@/lib/server/quotas", () => ({ consumeQuota: vi.fn(), consumePlanningQuota: vi.fn() }));
 vi.mock("@/lib/server/planning-models", () => ({
   planningModels: vi.fn(),
@@ -29,6 +34,9 @@ beforeEach(() => {
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
+  vi.mocked(enrichMissingPrices)
+    .mockReset()
+    .mockImplementation(async (trip) => trip);
   vi.mocked(consumePlanningQuota).mockReset().mockResolvedValue(undefined);
   vi.mocked(planningModels)
     .mockReset()
@@ -120,6 +128,96 @@ async function reviseStrict(input = defaultTripInput()) {
   return result.proposal;
 }
 describe("bounded LLM inference", () => {
+  it("preserves explicit free admission from fallback places without requesting an AI allowance", async () => {
+    const original = demoCandidates("Lisbon")!;
+    const candidates = original.candidates.map((candidate) => ({
+      ...candidate,
+      priceLevel: "PRICE_LEVEL_FREE" as const,
+      source: { ...candidate.source, provider: "geoapify" as const },
+    }));
+    vi.mocked(retrievePlaces).mockResolvedValue({
+      ...original,
+      candidates,
+      center: candidates[0].location!,
+    });
+    fetchMock.mockResolvedValue(response(validOutput()));
+    const result = await generateTrip(defaultTripInput());
+    const activity = result.days[0].activities[0];
+    expect(activity).toMatchObject({ cost: 0, costStatus: "source" });
+    expect(activityCostLabel(activity, result.input.travelers, result.input.currency)).toBe("Free");
+    expect(activity.priceEstimate).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const request = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
+    const prompt = JSON.parse(request.messages[1].content);
+    expect(
+      prompt.candidates.every(
+        (place: { needsPriceEstimate: boolean }) => !place.needsPriceEstimate,
+      ),
+    ).toBe(true);
+  });
+  it("finalizes the primary stops and all alternatives before the separate price pass", async () => {
+    const input = defaultTripInput();
+    const original = demoCandidates("Lisbon")!;
+    const candidates = Array.from({ length: 4 }, (_, index) => ({
+      ...original.candidates[0],
+      id: `verified-${index}`,
+      googlePlaceId: `verified-${index}`,
+      name: `Verified venue ${index}`,
+      category: "culture" as const,
+      hours: null,
+      costRange: index === 3 ? { min: 2000, max: 3000, currency: input.currency } : null,
+      source: {
+        ...original.candidates[0].source,
+        provider: "google" as const,
+        id: `verified-${index}`,
+      },
+    }));
+    vi.mocked(retrievePlaces).mockResolvedValue({
+      ...original,
+      candidates,
+      center: candidates[0].location!,
+    });
+    const output = validOutput();
+    fetchMock.mockResolvedValue(
+      response({
+        ...output,
+        days: output.days.map((day) => ({
+          ...day,
+          activities: day.activities.map((activity) => ({
+            ...activity,
+            alternatives: ["p2", "p3", "p4"].map((candidateId) => ({
+              candidateId,
+              reason: "Another cultural visit for this day.",
+            })),
+          })),
+        })),
+      }),
+    );
+    const result = await generateTrip(input);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(retrievePlaces).toHaveBeenCalledOnce();
+    const activity = result.days[0].activities[0];
+    expect(activity).toMatchObject({
+      placeId: "verified-0",
+    });
+    expect(activity.alternatives?.map((alternative) => alternative.placeId)).toEqual([
+      "verified-1",
+      "verified-2",
+      "verified-3",
+    ]);
+    expect(activity.alternatives?.[0].priceEstimate).toBeUndefined();
+    expect(activity.alternatives?.[2].priceEstimate).toBeUndefined();
+    expect(activity.alternatives?.[2].costRange).toMatchObject({ min: 2000, max: 3000 });
+    expect(enrichMissingPrices).toHaveBeenCalledOnce();
+    const finalized = vi.mocked(enrichMissingPrices).mock.calls[0][0];
+    expect(finalized.days[0].activities[0].alternatives).toHaveLength(3);
+    const request = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
+    expect(JSON.stringify(request.messages)).not.toContain("Verified venue");
+    const fields =
+      request.response_format.json_schema.schema.properties.days.items.properties.activities.items;
+    expect(fields.required).toContain("alternatives");
+    expect(fields.properties).not.toHaveProperty("estimate");
+  });
   it("attaches already retrieved Google price ranges without another provider or model call", async () => {
     const original = demoCandidates("Lisbon")!;
     const candidates = original.candidates.map((candidate) => ({
@@ -507,7 +605,7 @@ describe("bounded LLM inference", () => {
       fetchMock.mockImplementation(async (_url, options) => {
         const body = JSON.parse(options!.body as string);
         const prompt = JSON.parse(body.messages[1].content);
-        expect(prompt.dates.length).toBeLessThanOrEqual(3);
+        expect(prompt.dates.length).toBeLessThanOrEqual(2);
         expect(body.max_tokens).toBeLessThanOrEqual(8192);
         const output = outputForDates(prompt.dates);
         output.days.forEach((day) => {
@@ -529,8 +627,8 @@ describe("bounded LLM inference", () => {
       expect(result.input).toEqual(input);
       expect(result.days.map((day) => day.date)).toEqual(dates);
       expect(result.days.every((day) => day.activities.length === 8)).toBe(true);
-      expect(fetchMock).toHaveBeenCalledTimes(5);
-      expect(consumePlanningQuota).toHaveBeenCalledTimes(5);
+      expect(fetchMock).toHaveBeenCalledTimes(7);
+      expect(consumePlanningQuota).toHaveBeenCalledTimes(7);
       expect(retrievePlaces).toHaveBeenCalledOnce();
       const prompts = fetchMock.mock.calls.map(([, options]) =>
         JSON.parse(JSON.parse(options!.body as string).messages[1].content),
@@ -541,7 +639,7 @@ describe("bounded LLM inference", () => {
       ).toBe(toMinor(input.budget, currency));
       expect(prompts.every((prompt) => prompt.input.budgetBasis === input.budgetBasis)).toBe(true);
       expect(prompts[1].previousStops.map((day: { date: string }) => day.date)).toEqual(
-        dates.slice(0, 3),
+        dates.slice(0, 2),
       );
       expect(prompts[1].previousStops[0].count).toBe(result.days[0].activities.length);
       for (const preview of previews)
@@ -568,7 +666,8 @@ describe("bounded LLM inference", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
     const requests = fetchMock.mock.calls.map(([, options]) => JSON.parse(options!.body as string));
     expect(requests[1].messages).toEqual(requests[2].messages);
-    expect(requests[2].max_tokens).toBeGreaterThan(requests[1].max_tokens);
+    expect(requests[2].max_tokens).toBeGreaterThanOrEqual(requests[1].max_tokens);
+    expect(requests[2].max_tokens).toBeLessThanOrEqual(8192);
     expect(previews.mock.calls.some(([days]) => days.length === 3)).toBe(true);
     expect(previews.mock.calls.some(([days]) => days.length === 0)).toBe(false);
   });

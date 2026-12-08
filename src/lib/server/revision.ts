@@ -569,7 +569,12 @@ export function checkRequestedGoals(
       );
       if (removed.length === 1) {
         const old = removed[0];
-        const price = activityCostRange(old, trip.input.travelers, trip.input.currency);
+        const price = activityCostRange(
+          old,
+          trip.input.travelers,
+          trip.input.currency,
+          original.date,
+        );
         if (
           !added.length &&
           optionalUnpaid(old) &&
@@ -592,7 +597,8 @@ export function checkRequestedGoals(
           !price &&
           added.length === 1 &&
           added[0].costStatus === "source" &&
-          activityCostRange(added[0], trip.input.travelers, trip.input.currency)?.max === 0 &&
+          activityCostRange(added[0], trip.input.travelers, trip.input.currency, proposed.date)
+            ?.max === 0 &&
           replacements.some((p) => p.from === old.id && p.to === added[0].id)
         ) {
           verifiedGoals.push(
@@ -610,8 +616,18 @@ export function checkRequestedGoals(
         const old = removed.find((a) => a.id === from);
         const next = added.find((a) => a.id === to);
         if (!old || !next) return [];
-        const low = activityCostRange(old, trip.input.travelers, trip.input.currency);
-        const high = activityCostRange(next, trip.input.travelers, trip.input.currency);
+        const low = activityCostRange(
+          old,
+          trip.input.travelers,
+          trip.input.currency,
+          original.date,
+        );
+        const high = activityCostRange(
+          next,
+          trip.input.travelers,
+          trip.input.currency,
+          proposed.date,
+        );
         return low && high?.currency === low.currency && high.max !== null && high.max < low.min
           ? [
               {
@@ -630,19 +646,19 @@ export function checkRequestedGoals(
           : [];
       })[0];
       if (pair) {
-        const rangeLabel = (a: Activity) => {
-          const r = activityCostRange(a, trip.input.travelers, trip.input.currency)!;
+        const rangeLabel = (a: Activity, date: string) => {
+          const r = activityCostRange(a, trip.input.travelers, trip.input.currency, date)!;
           return moneyRange(r.min, r.max, r.currency) + " " + r.currency;
         };
         verifiedGoals.push(
           "Group estimate: " +
             pair.old.name +
             " " +
-            rangeLabel(pair.old) +
+            rangeLabel(pair.old, original.date) +
             " → " +
             pair.next.name +
             " " +
-            rangeLabel(pair.next) +
+            rangeLabel(pair.next, proposed.date) +
             ". Estimated saving for this stop: " +
             pair.saving +
             ".",
@@ -820,7 +836,7 @@ export function costEdit(
     )
       continue;
     eligible = true;
-    const before = activityCostRange(a, trip.input.travelers, trip.input.currency);
+    const before = activityCostRange(a, trip.input.travelers, trip.input.currency, day.date);
     const edit = {
       target: "s" + (i + 1),
       startTime: a.startTime,
@@ -833,7 +849,7 @@ export function costEdit(
       options.push({ rank: 1, edit: { ...edit, candidateId: "remove" } });
     for (const p of places) {
       if (!availablePlace(day, p) || (a.category === "food") !== (p.category === "food")) continue;
-      const reason = compareAlternative(a, p, trip.input);
+      const reason = compareAlternative(a, p, trip.input, day.date);
       comparable ||= reason === "lower estimate" || reason === "not cheaper";
       if (reason === "unknown" || reason === "not cheaper") continue;
       const suggested = suggestions.find((e) => e.target === edit.target && e.candidateId === p.id);
