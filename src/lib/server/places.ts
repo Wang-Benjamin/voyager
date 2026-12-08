@@ -15,6 +15,7 @@ export type PlaceCollection = {
   timezone: string;
   center: Location;
   cacheStatus?: "hit" | "miss" | "shared";
+  officialWebsites?: ReadonlyMap<string, string | null>;
 };
 const pending = new Map<string, Promise<PlaceCollection>>();
 export async function retrievePlaces(

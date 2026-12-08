@@ -203,6 +203,12 @@ export function ActivityEditor({
       ...(sameRecommendation && activity.priceEstimate
         ? { priceEstimate: activity.priceEstimate }
         : {}),
+      ...(activity &&
+      !identityChanged &&
+      (!resolved || resolved.id === activity.placeId) &&
+      activity.officialTicket?.visitDate === trip.days.find((day) => day.id === values.dayId)?.date
+        ? { officialTicket: activity.officialTicket }
+        : {}),
       ...(sameRecommendation && activity.alternatives
         ? { alternatives: activity.alternatives }
         : {}),

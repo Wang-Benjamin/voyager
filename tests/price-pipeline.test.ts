@@ -10,10 +10,12 @@ import { createPlan, updatePlan } from "@/lib/server/plans";
 import { repository, FileRepository } from "@/lib/server/repository";
 import { retrievePlaces } from "@/lib/server/places";
 import { planningModels } from "@/lib/server/planning-models";
+import { officialTicketPrice } from "@/lib/server/official-ticket-price";
 import type { Plan } from "@/lib/domain/schema";
 import type { RequestUser } from "@/lib/server/session";
 
 vi.mock("@/lib/server/places", () => ({ retrievePlaces: vi.fn() }));
+vi.mock("@/lib/server/official-ticket-price", () => ({ officialTicketPrice: vi.fn() }));
 vi.mock("@/lib/server/quotas", () => ({
   consumePlanningQuota: vi.fn(async () => {}),
   consumeQuota: vi.fn(async () => {}),
@@ -40,6 +42,11 @@ const user: RequestUser = {
 };
 const completion = (value: unknown) =>
   new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(value) } }] }));
+const publishedAmounts = new Map([
+  ["canonical-0", 1500],
+  ["canonical-1", 1800],
+  ["canonical-3", 1900],
+]);
 
 beforeEach(async () => {
   vi.stubEnv("APP_MODE", "connected");
@@ -49,6 +56,24 @@ beforeEach(async () => {
   vi.stubEnv("LLM_MAX_429_RETRIES", "0");
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
+  vi.mocked(officialTicketPrice)
+    .mockReset()
+    .mockImplementation(async (placeId) => {
+      const amount = publishedAmounts.get(placeId);
+      if (amount !== undefined) {
+        return {
+          status: "found",
+          price: {
+            amount,
+            currency: "USD",
+            sourceUrl: `https://museum.example/${placeId}/admission`,
+            evidence: `Adult general admission: USD ${amount / 100}`,
+            checkedAt: "2026-12-07T12:00:00Z",
+          },
+        };
+      }
+      return { status: "unavailable", website: "https://museum.example/" };
+    });
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.mocked(planningModels).mockResolvedValue([{ id: "test/model:free", maxTokens: 8192 }]);
   directory = await mkdtemp(join(tmpdir(), "voyager-price-pipeline-"));
@@ -62,7 +87,7 @@ afterEach(async () => {
 });
 
 describe("final recommendation pricing and persistence", () => {
-  it("prices a server-supplemented Flatiron option after generation, saves point estimates, and skips repeat inference", async () => {
+  it("retrieves official quotes before estimating the remaining missing prices and saves both", async () => {
     const input = {
       ...defaultTripInput(),
       destination: "New York City",
@@ -91,6 +116,9 @@ describe("final recommendation pricing and persistence", () => {
       ...sample,
       candidates,
       center: candidates[0].location!,
+      officialWebsites: new Map(
+        candidates.map((place) => [place.id, `https://museum.example/${place.id}`]),
+      ),
     });
     fetchMock.mockImplementation(async (_url, options) => {
       const request = JSON.parse(options!.body as string);
@@ -127,16 +155,37 @@ describe("final recommendation pricing and persistence", () => {
     });
     const trip = await generateTrip(input);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      vi
+        .mocked(officialTicketPrice)
+        .mock.calls.map(([id]) => id)
+        .sort(),
+    ).toEqual(["canonical-0", "canonical-1", "canonical-2", "canonical-3"]);
+    for (const [id, , options] of vi.mocked(officialTicketPrice).mock.calls)
+      expect(options.website).toBe(`https://museum.example/${id}`);
     const activity = trip.days[0].activities[0];
+    expect(activity.officialTicket).toMatchObject({ amount: 1500, visitDate: input.startDate });
+    expect(activity.priceEstimate).toBeUndefined();
+    const quotedAlternative = activity.alternatives!.find(
+      (option) => option.placeId === "canonical-1",
+    )!;
+    expect(quotedAlternative.officialTicket).toMatchObject({
+      amount: 1800,
+      visitDate: input.startDate,
+    });
+    expect(quotedAlternative.priceEstimate).toBeUndefined();
     expect(activity.alternatives?.map((option) => option.name)).toContain("Flatiron Building");
     const flatiron = activity.alternatives!.find((option) => option.name === "Flatiron Building")!;
     expect(flatiron.recommendationReason).toMatch(/Another retrieved option/);
-    expect(flatiron.priceEstimate).toMatchObject({ min: 1200, max: 1200, currency: "USD" });
-    expect(activityCostLabel(flatiron, 2, "USD")).toBe("$24.00 estimate · group of 2");
-    expect(totals(trip).total).toBe(1000 * input.travelers);
+    expect(flatiron.priceEstimate).toMatchObject({ min: 1000, max: 1000, currency: "USD" });
+    expect(activityCostLabel(flatiron, 2, "USD")).toBe("$20.00 estimate · group of 2");
+    const sourcePriced = activity.alternatives!.find((option) => option.placeId === "canonical-3")!;
+    expect(sourcePriced.officialTicket).toMatchObject({ amount: 1900, visitDate: input.startDate });
+    expect(activityCostLabel(sourcePriced, 2, "USD")).toBe("$40.00–$60.00 est. · group of 2");
+    expect(totals(trip).total).toBe(1500 * input.travelers);
     const pricingRequest = JSON.parse(fetchMock.mock.calls[1][1]!.body as string);
     expect(JSON.stringify(pricingRequest.messages)).not.toMatch(/Flatiron|canonical-|Main venue/);
-    expect(JSON.parse(pricingRequest.messages[1].content).items).toHaveLength(3);
+    expect(JSON.parse(pricingRequest.messages[1].content).items).toHaveLength(1);
 
     const receipt = randomUUID();
     const plan = await createPlan(trip, user, receipt);
@@ -144,6 +193,12 @@ describe("final recommendation pricing and persistence", () => {
     expect((await createPlan(trip, user, receipt)).id).toBe(plan.id);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const stored = await repository().get<Plan>("plans", plan.id);
+    expect(stored!.days[0].activities[0].officialTicket).toEqual(activity.officialTicket);
+    expect(
+      stored!.days[0].activities[0].alternatives!.find(
+        (option) => option.placeId === quotedAlternative.placeId,
+      )!.officialTicket,
+    ).toEqual(quotedAlternative.officialTicket);
     expect(
       stored!.days[0].activities[0].alternatives!.find(
         (option) => option.placeId === flatiron.placeId,
@@ -158,6 +213,7 @@ describe("final recommendation pricing and persistence", () => {
     const mutation = randomUUID();
     const updated = await updatePlan(plan.id, edited, user, plan.revision, mutation);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(officialTicketPrice).toHaveBeenCalledTimes(4);
     expect(
       updated.days[0].activities[0].alternatives!.find(
         (option) => option.placeId === flatiron.placeId,

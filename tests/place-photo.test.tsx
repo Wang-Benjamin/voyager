@@ -79,40 +79,53 @@ afterEach(() => {
 });
 
 describe("place photo presentation", () => {
-  it("loads thumbnails in view and shows the author's credit when the photo is enlarged", async () => {
-    render(
-      <PlacePhotosProvider>
-        <PlacePhoto placeId="museum" name="City Museum" />
-      </PlacePhotosProvider>,
-    );
-    expect(observers).toHaveLength(1);
-    expect(mocks.api).not.toHaveBeenCalled();
-    await revealThumbnails();
+  it.each(["thumbnail", "preview"] as const)(
+    "puts %s branding inside the image and shows author credit only when enlarged",
+    async (variant) => {
+      render(
+        <PlacePhotosProvider>
+          <PlacePhoto placeId="museum" name="City Museum" variant={variant} />
+        </PlacePhotosProvider>,
+      );
+      expect(observers).toHaveLength(variant === "thumbnail" ? 1 : 0);
+      if (variant === "thumbnail") {
+        expect(mocks.api).not.toHaveBeenCalled();
+        await revealThumbnails();
+      }
 
-    const image = await screen.findByRole("img", { name: "City Museum" });
-    expect(image.getAttribute("src")).toBe(photoFor().photo!.url);
-    expect(image.getAttribute("srcset")).toBeNull();
-    expect(screen.getByText("Google Maps").getAttribute("translate")).toBe("no");
-    expect(screen.queryByRole("link", { name: "Photo contributor" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "View photo of City Museum" }));
-    const expanded = screen.getByRole("dialog", { name: "Photo of City Museum" });
-    expect(within(expanded).getByRole("img", { name: "City Museum" }).getAttribute("src")).toBe(
-      photoFor().photo!.url,
-    );
-    expect(
-      within(expanded).getByRole("link", { name: "Photo contributor" }).getAttribute("href"),
-    ).toBe("https://maps.google.com/maps/contrib/123");
-    expect(mocks.api).toHaveBeenCalledOnce();
-    expect(mocks.api).toHaveBeenCalledWith(
-      "places/photo",
-      expect.objectContaining({
-        method: "POST",
-        body: { placeId: "museum" },
-        signal: expect.any(AbortSignal),
-        timeout: 30000,
-      }),
-    );
-  });
+      const image = await screen.findByRole("img", { name: "City Museum" });
+      expect(image.getAttribute("src")).toBe(photoFor().photo!.url);
+      expect(image.getAttribute("srcset")).toBeNull();
+      expect(screen.getByText("Google Maps").getAttribute("translate")).toBe("no");
+      expect(screen.getByText("Google Maps").closest(".place-photo-open")).toBe(
+        image.closest("button"),
+      );
+      expect(image.closest("figure")?.querySelector("figcaption")).toBeNull();
+      expect(screen.queryByRole("link", { name: "Photo contributor" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "View photo of City Museum" }));
+      const expanded = screen.getByRole("dialog", { name: "Photo of City Museum" });
+      expect(
+        within(expanded).getByText("Google Maps").closest(".place-photo-full-frame"),
+      ).toBeTruthy();
+      expect(expanded.querySelector("figcaption")?.textContent).not.toContain("Google Maps");
+      expect(within(expanded).getByRole("img", { name: "City Museum" }).getAttribute("src")).toBe(
+        photoFor().photo!.url,
+      );
+      expect(
+        within(expanded).getByRole("link", { name: "Photo contributor" }).getAttribute("href"),
+      ).toBe("https://maps.google.com/maps/contrib/123");
+      expect(mocks.api).toHaveBeenCalledOnce();
+      expect(mocks.api).toHaveBeenCalledWith(
+        "places/photo",
+        expect.objectContaining({
+          method: "POST",
+          body: { placeId: "museum" },
+          signal: expect.any(AbortSignal),
+          timeout: 30000,
+        }),
+      );
+    },
+  );
 
   it("shares one place request between a visible thumbnail and the details image", async () => {
     const pending = deferred();

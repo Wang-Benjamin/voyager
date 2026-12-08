@@ -34,11 +34,12 @@ type Completion = { choices?: { message?: { content?: string | null } }[] };
 const unavailable = "Some missing prices could not be estimated. Verify costs before traveling.";
 const maximumBatchSize = 24;
 
-function hasPrice(place: Place) {
+function hasPrice(place: Place, visitDate: string) {
   return Boolean(
     place.cost != null ||
     place.costRange ||
     place.priceLevel === "PRICE_LEVEL_FREE" ||
+    place.officialTicket?.visitDate === visitDate ||
     place.priceEstimate,
   );
 }
@@ -125,17 +126,19 @@ function applyEstimates<T extends Itinerary>(
   estimates: Map<string, PriceEstimate>,
   incomplete: boolean,
 ): T {
-  const apply = <P extends Place>(place: P): P => {
+  const apply = <P extends Place>(place: P, visitDate: string): P => {
     const estimate = estimates.get(identity(place));
-    return !hasPrice(place) && estimate ? { ...place, priceEstimate: estimate } : place;
+    return !hasPrice(place, visitDate) && estimate ? { ...place, priceEstimate: estimate } : place;
   };
   return {
     ...trip,
     days: trip.days.map((day) => ({
       ...day,
       activities: day.activities.map((activity) => ({
-        ...apply(activity),
-        ...(activity.alternatives && { alternatives: activity.alternatives.map(apply) }),
+        ...apply(activity, day.date),
+        ...(activity.alternatives && {
+          alternatives: activity.alternatives.map((alternative) => apply(alternative, day.date)),
+        }),
       })),
     })),
     limitations: incomplete ? addLimitation(trip.limitations) : trip.limitations,
@@ -150,16 +153,18 @@ export async function enrichMissingPrices<T extends Itinerary>(
   options.signal?.throwIfAborted();
   if (isDemo()) return trip;
   const places = trip.days.flatMap((day) =>
-    day.activities.flatMap((activity) => [activity, ...(activity.alternatives ?? [])]),
+    day.activities.flatMap((activity) =>
+      [activity, ...(activity.alternatives ?? [])].map((place) => ({ place, visitDate: day.date })),
+    ),
   );
   const previous = new Map<string, PriceEstimate>();
-  for (const place of places) {
+  for (const { place } of places) {
     if (place.priceEstimate && !previous.has(identity(place)))
       previous.set(identity(place), place.priceEstimate);
   }
   const missing = new Map<string, EstimateItem>();
-  for (const place of places) {
-    if (hasPrice(place)) continue;
+  for (const { place, visitDate } of places) {
+    if (hasPrice(place, visitDate)) continue;
     const key = identity(place);
     if (missing.has(key)) continue;
     const name = estimateName(place, options.privateValues);

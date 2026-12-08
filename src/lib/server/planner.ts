@@ -49,6 +49,7 @@ import { basicPlan } from "./basic-planner";
 import { fitPlaceSchedule } from "./place-schedule";
 import { activityRecommendations } from "./activity-recommendations";
 import { enrichMissingPrices } from "./price-estimates";
+import { enrichOfficialTicketPrices } from "./official-ticket-enrichment";
 import {
   coffeeGoal,
   replaceCoffeeGoal,
@@ -666,11 +667,20 @@ async function buildTrip(input: TripInput, options: GenerationOptions = {}): Pro
     createdAt: now,
     updatedAt: now,
   });
-  return enrichMissingPrices(itinerary, {
+  const remainingPriceTime = () =>
+    options.deadlineAt === undefined
+      ? undefined
+      : Math.max(1, options.deadlineAt - performance.now() - 1500);
+  const remaining = remainingPriceTime();
+  const priced = await enrichOfficialTicketPrices(itinerary, {
+    signal: options.signal,
+    requestId: options.requestId,
+    timeBudgetMs: remaining === undefined ? 18000 : Math.min(18000, Math.max(0, remaining - 8000)),
+    officialWebsites: collection.officialWebsites,
+  });
+  return enrichMissingPrices(priced, {
     ...options,
-    timeBudgetMs: options.deadlineAt
-      ? Math.max(1, options.deadlineAt - performance.now() - 1500)
-      : undefined,
+    timeBudgetMs: remainingPriceTime(),
   });
 }
 export async function generateTrip(

@@ -1584,6 +1584,9 @@ input[type="checkbox"] {
   border-radius: 10px;
   background: #edf3f1;
 }
+.place-photo-full-frame {
+  position: relative;
+}
 .place-photo-frame img {
   display: block;
   width: 100%;
@@ -1604,10 +1607,24 @@ input[type="checkbox"] {
 .place-photo-open:focus-visible {
   outline-offset: -3px;
 }
+.place-photo-brand {
+  position: absolute;
+  bottom: 6px;
+  left: 6px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: #ffffffed;
+  color: #202124;
+  box-shadow: 0 1px 4px #00000024;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .place-photo-open > svg {
   position: absolute;
   right: 6px;
-  bottom: 6px;
+  top: 6px;
   box-sizing: content-box;
   padding: 4px;
   border-radius: 5px;
@@ -1663,11 +1680,13 @@ input[type="checkbox"] {
   text-decoration: underline;
 }
 .place-photo-preview {
-  width: min(100%, 240px);
+  width: 100%;
   margin-bottom: 12px;
 }
 .place-photo-preview .place-photo-frame {
+  width: 100%;
   aspect-ratio: 16 / 9;
+  max-height: 240px;
 }
 .place-photo-full {
   display: block;
@@ -2409,6 +2428,18 @@ input[type="checkbox"] {
   font-size: 13px;
   line-height: 1.6;
   overflow-wrap: anywhere;
+}
+.official-ticket-price {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.official-ticket-price p {
+  margin: 6px 0;
+}
+.official-ticket-price a {
+  color: var(--primary);
 }
 .alternative-address {
   display: flex;

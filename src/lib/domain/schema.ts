@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { pruneTransferModes } from "./commute";
+import { officialTicketQuoteSchema } from "./official-ticket-price";
 
 export const currencies = [
   "USD",
@@ -133,6 +134,7 @@ export const activityPlaceSchema = z
     costRange: costRangeSchema.nullable().optional(),
     priceLevel: priceLevelSchema.nullable().optional(),
     priceEstimate: priceEstimateSchema.optional(),
+    officialTicket: officialTicketQuoteSchema.optional(),
     costBasis: z.enum(["person", "group"]),
     costStatus: z.enum(["estimated", "unknown", "source", "user"]),
     address: z.string().max(300),

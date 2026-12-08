@@ -15,6 +15,7 @@ import { needsGooglePlaceRefresh } from "@/lib/domain/place-storage";
 import type { Activity, ActivityAlternative, Itinerary } from "@/lib/domain/schema";
 import { Button, ErrorNotice, Modal } from "./ui";
 import { PlacePhoto } from "./place-photo";
+import { OfficialTicketPrice } from "./official-ticket-price";
 
 type Props = {
   trip: Itinerary;
@@ -52,9 +53,9 @@ function mapsLink(place: ActivityAlternative, destination: string) {
   return url.toString();
 }
 
-function costChange(before: Activity, after: Activity, trip: Itinerary) {
-  const previous = activityCostRange(before, trip.input.travelers, trip.input.currency);
-  const next = activityCostRange(after, trip.input.travelers, trip.input.currency);
+function costChange(before: Activity, after: Activity, trip: Itinerary, visitDate?: string) {
+  const previous = activityCostRange(before, trip.input.travelers, trip.input.currency, visitDate);
+  const next = activityCostRange(after, trip.input.travelers, trip.input.currency, visitDate);
   if (
     !previous ||
     !next ||
@@ -156,7 +157,9 @@ export function AlternativePicker({
           <div className="alternative-picker-current">
             <span className="field-hint">Current stop</span>
             <strong>{displayName(current)}</strong>
-            <span>{activityCostLabel(current, trip.input.travelers, trip.input.currency)}</span>
+            <span>
+              {activityCostLabel(current, trip.input.travelers, trip.input.currency, day?.date)}
+            </span>
             <span className="field-hint">
               {current.startTime} · {durationLabel(current.duration)} planned visit
             </span>
@@ -206,6 +209,7 @@ export function AlternativePicker({
                                 alternative,
                                 trip.input.travelers,
                                 trip.input.currency,
+                                day?.date,
                               )}
                             </span>
                           </span>
@@ -223,7 +227,7 @@ export function AlternativePicker({
                         Saved Google Maps reference; current place details need refreshing.
                       </p>
                     ) : null}
-                    {activityPriceSource(alternative) === "ai" ? (
+                    {activityPriceSource(alternative, day?.date) === "ai" ? (
                       <p className="field-hint">
                         Rough estimate based on the city and activity category. Verify current venue
                         prices.
@@ -245,6 +249,7 @@ export function AlternativePicker({
                         <ExternalLink size={13} aria-hidden="true" />
                       </a>
                     </div>
+                    <OfficialTicketPrice place={alternative} visitDate={day?.date} />
                   </li>
                 );
               })}
@@ -287,7 +292,8 @@ export function AlternativePicker({
               </div>
             </dl>
             <p className="alternative-picker-change">
-              Estimated cost change: <strong>{costChange(current, proposed, trip)}</strong>
+              Estimated cost change:{" "}
+              <strong>{costChange(current, proposed, trip, day?.date)}</strong>
             </p>
             <p className="field-hint">
               Group budget: {money(beforeBudget.budget, trip.input.currency)}.{" "}

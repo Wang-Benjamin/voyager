@@ -226,6 +226,9 @@ function PhotoContent({ placeId, name, variant = "thumbnail" }: Props) {
                 setStatus("error");
               }}
             />
+            <span className="place-photo-brand google-attribution" translate="no">
+              Google Maps
+            </span>
             <Maximize2 aria-hidden="true" size={16} />
           </button>
         ) : (
@@ -240,29 +243,24 @@ function PhotoContent({ placeId, name, variant = "thumbnail" }: Props) {
           </div>
         )}
       </div>
-      {photo ? (
-        <figcaption className="place-photo-attribution">
-          <span className="google-attribution" translate="no">
-            Google Maps
-          </span>
-        </figcaption>
-      ) : null}
       {photo && expanded ? (
         <Modal title={`Photo of ${name}`} onClose={() => setExpanded(false)} wide>
           <figure className="place-photo">
-            <Image
-              className="place-photo-full"
-              src={photo.url}
-              alt={name}
-              width={photo.width}
-              height={photo.height}
-              unoptimized
-              referrerPolicy="no-referrer"
-            />
-            <figcaption className="place-photo-attribution">
-              <span className="google-attribution" translate="no">
+            <div className="place-photo-full-frame">
+              <Image
+                className="place-photo-full"
+                src={photo.url}
+                alt={name}
+                width={photo.width}
+                height={photo.height}
+                unoptimized
+                referrerPolicy="no-referrer"
+              />
+              <span className="place-photo-brand google-attribution" translate="no">
                 Google Maps
               </span>
+            </div>
+            <figcaption className="place-photo-attribution">
               {photo.authors.map((author, index) => {
                 const credit = (
                   <>

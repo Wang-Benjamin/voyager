@@ -13,6 +13,9 @@ import { enrichMissingPrices } from "@/lib/server/price-estimates";
 
 vi.mock("@/lib/server/places", () => ({ retrievePlaces: vi.fn() }));
 vi.mock("@/lib/server/price-estimates", () => ({ enrichMissingPrices: vi.fn() }));
+vi.mock("@/lib/server/official-ticket-enrichment", () => ({
+  enrichOfficialTicketPrices: vi.fn(async (trip) => trip),
+}));
 vi.mock("@/lib/server/quotas", () => ({ consumeQuota: vi.fn(), consumePlanningQuota: vi.fn() }));
 vi.mock("@/lib/server/planning-models", () => ({
   planningModels: vi.fn(),

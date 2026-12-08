@@ -1,0 +1,215 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  officialTicketPrice,
+  type OfficialTicketPageCache,
+} from "@/lib/server/official-ticket-price";
+
+const mocks = vi.hoisted(() => ({
+  demo: vi.fn(),
+  website: vi.fn(),
+  pages: vi.fn(),
+  extract: vi.fn(),
+}));
+vi.mock("@/lib/server/config", () => ({ isDemo: mocks.demo }));
+vi.mock("@/lib/server/google", () => ({ googleOfficialWebsite: mocks.website }));
+vi.mock("@/lib/server/official-ticket-pages", () => ({ loadOfficialTicketPages: mocks.pages }));
+vi.mock("@/lib/server/official-ticket-extraction", () => ({
+  extractOfficialVenuePrice: mocks.extract,
+}));
+
+const website = "https://museum.example/";
+const page = {
+  url: "https://museum.example/admission",
+  lines: ["Adult general admission: CAD 25 per person"],
+};
+const quote = { amount: 2500, currency: "CAD", sourceUrl: page.url, evidence: page.lines[0] };
+const visitDate = "2026-12-12";
+
+beforeEach(() => {
+  mocks.demo.mockReset().mockReturnValue(false);
+  mocks.website.mockReset().mockResolvedValue(website);
+  mocks.pages.mockReset().mockResolvedValue([page]);
+  mocks.extract.mockReset().mockResolvedValue(quote);
+});
+
+describe("official ticket price lookup", () => {
+  it("uses the server-resolved website, checks the trip date, and returns the source with the quote", async () => {
+    await expect(
+      officialTicketPrice("place_id", visitDate, {
+        signal: new AbortController().signal,
+        requestId: "test-request",
+      }),
+    ).resolves.toEqual({
+      status: "found",
+      price: { ...quote, checkedAt: expect.any(String) },
+    });
+    const signal = mocks.website.mock.calls[0][1];
+    expect(mocks.website).toHaveBeenCalledWith("place_id", signal);
+    expect(mocks.pages).toHaveBeenCalledWith(website, signal);
+    expect(mocks.extract).toHaveBeenCalledWith([page], visitDate, {
+      signal,
+      requestId: "test-request",
+    });
+  });
+
+  it("offers the website for manual checking when the price cannot be verified", async () => {
+    mocks.extract.mockResolvedValue(null);
+    await expect(
+      officialTicketPrice("place_id", visitDate, { signal: new AbortController().signal }),
+    ).resolves.toEqual({ status: "unavailable", website });
+  });
+
+  it("skips provider and website requests in demo mode", async () => {
+    mocks.demo.mockReturnValue(true);
+    await expect(
+      officialTicketPrice("place_id", visitDate, { signal: new AbortController().signal }),
+    ).resolves.toEqual({ status: "unavailable", website: null });
+    expect(mocks.website).not.toHaveBeenCalled();
+    expect(mocks.pages).not.toHaveBeenCalled();
+    expect(mocks.extract).not.toHaveBeenCalled();
+  });
+
+  it("shares website discovery and fetched pages across dates only within the caller's cache", async () => {
+    const pageCache: OfficialTicketPageCache = new Map();
+    const first = officialTicketPrice("place_id", visitDate, {
+      signal: new AbortController().signal,
+      pageCache,
+    });
+    const second = officialTicketPrice("place_id", "2026-12-13", {
+      signal: new AbortController().signal,
+      pageCache,
+    });
+    expect((await Promise.all([first, second])).every((result) => result.status === "found")).toBe(
+      true,
+    );
+    expect(mocks.website).toHaveBeenCalledOnce();
+    expect(mocks.pages).toHaveBeenCalledOnce();
+    expect(mocks.extract.mock.calls.map((call) => call[1])).toEqual([visitDate, "2026-12-13"]);
+    await officialTicketPrice("place_id", visitDate, { signal: new AbortController().signal });
+    expect(mocks.website).toHaveBeenCalledTimes(2);
+    expect(mocks.pages).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retain rejected website loads in a caller-owned cache", async () => {
+    const pageCache: OfficialTicketPageCache = new Map();
+    mocks.pages.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(
+      officialTicketPrice("place_id", visitDate, {
+        signal: new AbortController().signal,
+        pageCache,
+      }),
+    ).rejects.toThrow("unavailable");
+    expect(pageCache.size).toBe(0);
+    await expect(
+      officialTicketPrice("place_id", visitDate, {
+        signal: new AbortController().signal,
+        pageCache,
+      }),
+    ).resolves.toMatchObject({ status: "found" });
+    expect(mocks.website).toHaveBeenCalledTimes(2);
+  });
+
+  it("reuses an official website from initial place search without another Google lookup", async () => {
+    await expect(
+      officialTicketPrice("place_id", visitDate, {
+        signal: new AbortController().signal,
+        website,
+      }),
+    ).resolves.toMatchObject({ status: "found" });
+    expect(mocks.website).not.toHaveBeenCalled();
+    expect(mocks.pages).toHaveBeenCalledWith(website, expect.any(AbortSignal));
+  });
+
+  it.each([null, "", "   "])(
+    "treats a prechecked missing website %j as unavailable without repeating discovery",
+    async (missingWebsite) => {
+      await expect(
+        officialTicketPrice("place_id", visitDate, {
+          signal: new AbortController().signal,
+          website: missingWebsite,
+        }),
+      ).resolves.toEqual({ status: "unavailable", website: null });
+      expect(mocks.website).not.toHaveBeenCalled();
+      expect(mocks.pages).not.toHaveBeenCalled();
+      expect(mocks.extract).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["set-meal", "standard-activity"] as const)(
+    "extracts %s prices from an independent server-known website without Google discovery",
+    async (kind) => {
+      mocks.extract.mockResolvedValue({ ...quote, kind });
+      await expect(
+        officialTicketPrice("geoapify:venue/42", visitDate, {
+          signal: new AbortController().signal,
+          website: `  ${website}  `,
+          kind,
+        }),
+      ).resolves.toMatchObject({ status: "found", price: { ...quote, kind } });
+      expect(mocks.website).not.toHaveBeenCalled();
+      expect(mocks.pages).toHaveBeenCalledWith(website, expect.any(AbortSignal));
+      expect(mocks.extract).toHaveBeenCalledWith(
+        [page],
+        visitDate,
+        expect.objectContaining({ kind }),
+      );
+    },
+  );
+
+  it("does not try Google discovery for an invalid Google ID without a known website", async () => {
+    await expect(
+      officialTicketPrice("geoapify:venue/42", visitDate, { signal: new AbortController().signal }),
+    ).resolves.toEqual({ status: "unavailable", website: null });
+    expect(mocks.website).not.toHaveBeenCalled();
+    expect(mocks.pages).not.toHaveBeenCalled();
+    expect(mocks.extract).not.toHaveBeenCalled();
+  });
+
+  it("shares guarded page loading across price kinds but extracts each kind independently", async () => {
+    const pageCache: OfficialTicketPageCache = new Map();
+    for (const kind of ["set-meal", "standard-activity"] as const) {
+      await officialTicketPrice("place_id", visitDate, {
+        signal: new AbortController().signal,
+        pageCache,
+        website,
+        kind,
+      });
+    }
+    expect(mocks.pages).toHaveBeenCalledOnce();
+    expect(mocks.extract.mock.calls.map((call) => call[2].kind)).toEqual([
+      "set-meal",
+      "standard-activity",
+    ]);
+    expect(mocks.website).not.toHaveBeenCalled();
+  });
+
+  it("honors a prechecked missing website even if the request cache contains an older page load", async () => {
+    const pageCache: OfficialTicketPageCache = new Map();
+    await officialTicketPrice("place_id", visitDate, {
+      signal: new AbortController().signal,
+      pageCache,
+      website,
+    });
+    await expect(
+      officialTicketPrice("place_id", visitDate, {
+        signal: new AbortController().signal,
+        pageCache,
+        website: null,
+      }),
+    ).resolves.toEqual({ status: "unavailable", website: null });
+    expect(mocks.pages).toHaveBeenCalledOnce();
+    expect(mocks.extract).toHaveBeenCalledOnce();
+  });
+
+  it("stops before inference when the caller cancels the website lookup", async () => {
+    const controller = new AbortController();
+    mocks.pages.mockImplementation(async () => {
+      controller.abort();
+      return [page];
+    });
+    await expect(
+      officialTicketPrice("place_id", visitDate, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(mocks.extract).not.toHaveBeenCalled();
+  });
+});

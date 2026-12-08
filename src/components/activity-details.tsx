@@ -11,11 +11,13 @@ import {
   estimateAmount,
   money,
   moneyRange,
+  type ActivityPrice,
 } from "@/lib/domain/itinerary";
 import { type PlaceDetails } from "@/lib/server/google";
 import { api, ApiError, readableError } from "@/lib/client/api";
 import { Modal, Button, ErrorNotice, Spinner } from "./ui";
 import { PlacePhoto } from "./place-photo";
+import { OfficialTicketPrice } from "./official-ticket-price";
 
 function savedGoogleReference(place: Pick<Activity, "name" | "sources">) {
   return (
@@ -40,14 +42,13 @@ function mapsLink(place: Pick<Activity, "name" | "address" | "googlePlaceId" | "
 function PriceEstimateNote({
   place,
   city,
+  visitDate,
 }: {
-  place: Pick<
-    Activity,
-    "cost" | "costRange" | "priceLevel" | "costBasis" | "costStatus" | "priceEstimate"
-  >;
+  place: ActivityPrice;
   city: string;
+  visitDate?: string;
 }) {
-  if (activityPriceSource(place) !== "ai" || !place.priceEstimate) return null;
+  if (activityPriceSource(place, visitDate) !== "ai" || !place.priceEstimate) return null;
   const estimate = place.priceEstimate;
   const date = new Intl.DateTimeFormat("en-US", {
     year: "numeric",
@@ -58,9 +59,9 @@ function PriceEstimateNote({
   return (
     <p className="price-estimate-note">
       {money(estimateAmount(estimate), estimate.currency)} {estimate.currency} per{" "}
-      {activityPriceBasis(place) === "person" ? "person" : "group"}. Rough estimate for {city} and
-      this activity category, generated {date}. Check the venue&apos;s current prices before
-      booking.
+      {activityPriceBasis(place, visitDate) === "person" ? "person" : "group"}. Rough estimate for{" "}
+      {city} and this activity category, generated {date}. Check the venue&apos;s current prices
+      before booking.
     </p>
   );
 }
@@ -68,11 +69,13 @@ function PriceEstimateNote({
 export function ActivityDetails({
   activity,
   trip,
+  visitDate,
   onClose,
   onEdit,
 }: {
   activity: Activity;
   trip: Itinerary;
+  visitDate?: string;
   onClose: () => void;
   onEdit?: () => void;
 }) {
@@ -146,7 +149,9 @@ export function ActivityDetails({
             <Clock3 size={17} />
             {activity.startTime} · {durationLabel(activity.duration)} planned visit
           </span>
-          <span>{activityCostLabel(activity, trip.input.travelers, trip.input.currency)}</span>
+          <span>
+            {activityCostLabel(activity, trip.input.travelers, trip.input.currency, visitDate)}
+          </span>
           <span>
             <MapPin size={17} />
             {activity.address || "Location needs verification"}
@@ -166,7 +171,8 @@ export function ActivityDetails({
               : ""}
           </p>
         ) : null}
-        <PriceEstimateNote place={activity} city={city} />
+        <PriceEstimateNote place={activity} city={city} visitDate={visitDate} />
+        <OfficialTicketPrice place={activity} visitDate={visitDate} />
         <p className="field-hint">
           Visit time is planned, not a verified time needed at the venue. Adjust it to your pace.
         </p>

@@ -182,7 +182,12 @@ function ActivityRow({ activity, index, ...props }: Props & { activity: Activity
                 {durationLabel(activity.duration)} planned
               </span>
               <span>
-                {activityCostLabel(activity, props.trip.input.travelers, props.trip.input.currency)}
+                {activityCostLabel(
+                  activity,
+                  props.trip.input.travelers,
+                  props.trip.input.currency,
+                  props.day.date,
+                )}
               </span>
               {!activity.location ? (
                 <span className="location-unverified">

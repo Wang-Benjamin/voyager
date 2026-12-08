@@ -30,6 +30,7 @@ const place = z.object({
   businessStatus: z.string().optional(),
   priceRange: z.unknown().optional(),
   priceLevel: z.unknown().optional(),
+  websiteUri: z.unknown().optional(),
   regularOpeningHours: z
     .object({
       periods: z
@@ -107,12 +108,12 @@ async function request(path: string, mask: string, body?: unknown, quota = "sear
     4000,
   );
 }
-async function search(body: Record<string, unknown>) {
+async function search(body: Record<string, unknown>, includeWebsite = false) {
   return parse(
     z.object({ places: z.array(place).max(20).optional().default([]) }),
     await request(
       "places:searchText",
-      fields
+      (includeWebsite ? `${fields},websiteUri` : fields)
         .split(",")
         .map((field) => `places.${field}`)
         .join(","),
@@ -336,25 +337,39 @@ export async function googlePlaces(input: TripInput, lowerCost = false) {
     Promise.all(
       interests.map(async (interest) => ({
         interest,
-        places: await search({
-          textQuery: `${lowerCost ? "free or low-cost " : ""}${queries[interest]} in ${input.destination}`,
-          pageSize: 12,
-          languageCode: "en",
-          locationBias: {
-            circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 12000 },
+        places: await search(
+          {
+            textQuery: `${lowerCost ? "free or low-cost " : ""}${queries[interest]} in ${input.destination}`,
+            pageSize: 12,
+            languageCode: "en",
+            locationBias: {
+              circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 12000 },
+            },
           },
-        }),
+          !lowerCost,
+        ),
       })),
     ),
   ]);
   const unique = new Map<string, PlaceCandidate>();
+  const officialWebsites = new Map<string, string | null>();
   for (const result of results)
     for (const item of result.places)
       if (
         !unique.has(item.id) &&
         !["CLOSED_PERMANENTLY", "CLOSED_TEMPORARILY"].includes(item.businessStatus ?? "")
-      )
+      ) {
         unique.set(item.id, candidate(item, result.interest));
+        if (!lowerCost) {
+          const website = item.websiteUri;
+          officialWebsites.set(
+            item.id,
+            typeof website === "string" && website.length <= 2048 && !website.includes(key)
+              ? website
+              : null,
+          );
+        }
+      }
   if (!lowerCost && unique.size < 3)
     throw new AppError(
       422,
@@ -367,5 +382,6 @@ export async function googlePlaces(input: TripInput, lowerCost = false) {
     timezone: zone,
     center,
     cacheStatus: "miss" as const,
+    ...(!lowerCost && { officialWebsites }),
   };
 }

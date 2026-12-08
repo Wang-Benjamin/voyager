@@ -12,6 +12,7 @@ import {
   type PriceEstimate,
 } from "./schema";
 import { estimateCommute, transferModeFor, COMMUTE_HEURISTICS } from "./commute";
+import { officialPriceLabel, type OfficialTicketQuote } from "./official-ticket-price";
 
 export function minorDigits(currency: string) {
   return (
@@ -46,35 +47,62 @@ export function durationLabel(value: number) {
 }
 export type ActivityPrice = Pick<
   Activity,
-  "cost" | "costRange" | "costBasis" | "costStatus" | "priceLevel" | "priceEstimate"
+  | "cost"
+  | "costRange"
+  | "costBasis"
+  | "costStatus"
+  | "priceLevel"
+  | "priceEstimate"
+  | "officialTicket"
 >;
-export type ActivityPriceSource = "user" | "source" | "ai" | "estimated" | "unknown";
+export type ActivityPriceSource = "user" | "source" | "official" | "ai" | "estimated" | "unknown";
+
+/** An official quote applies to its visit date; checkedAt records when it was obtained. */
+export function usableOfficialTicket(
+  activity: Pick<Activity, "officialTicket">,
+  visitDate?: string,
+): OfficialTicketQuote | null {
+  const quote = activity.officialTicket;
+  return quote && (visitDate === undefined || quote.visitDate === visitDate) ? quote : null;
+}
 
 export function estimateAmount(estimate: Pick<PriceEstimate, "min" | "max">): number {
   return Math.round((estimate.min + estimate.max) / 2);
 }
 
-export function activityPriceSource(activity: ActivityPrice): ActivityPriceSource {
+export function activityPriceSource(
+  activity: ActivityPrice,
+  visitDate?: string,
+): ActivityPriceSource {
   if (activity.costStatus === "user" && activity.cost != null) return "user";
   if (activity.costRange || activity.priceLevel === "PRICE_LEVEL_FREE") return "source";
   if (activity.costStatus === "source" && activity.cost != null) return "source";
+  if (usableOfficialTicket(activity, visitDate)) return "official";
   if (activity.priceEstimate) return "ai";
   return activity.cost != null ? "estimated" : "unknown";
 }
 
-export function activityPriceBasis(activity: ActivityPrice): Activity["costBasis"] {
-  return activityPriceSource(activity) === "ai"
-    ? activity.priceEstimate!.basis
-    : activity.costBasis;
+export function activityPriceBasis(
+  activity: ActivityPrice,
+  visitDate?: string,
+): Activity["costBasis"] {
+  const source = activityPriceSource(activity, visitDate);
+  if (source === "official") return "person";
+  return source === "ai" ? activity.priceEstimate!.basis : activity.costBasis;
 }
 
-export function activityCost(activity: ActivityPrice, travelers: number) {
-  const range = activityCostRange(activity, travelers, "");
+export function activityCost(activity: ActivityPrice, travelers: number, visitDate?: string) {
+  const range = activityCostRange(activity, travelers, "", visitDate);
   return range?.min ?? null;
 }
-export function activityCostRange(activity: ActivityPrice, travelers: number, currency: string) {
-  const source = activityPriceSource(activity);
-  const factor = activityPriceBasis(activity) === "person" ? travelers : 1;
+export function activityCostRange(
+  activity: ActivityPrice,
+  travelers: number,
+  currency: string,
+  visitDate?: string,
+) {
+  const source = activityPriceSource(activity, visitDate);
+  const factor = activityPriceBasis(activity, visitDate) === "person" ? travelers : 1;
   if (source === "user")
     return { min: activity.cost! * factor, max: activity.cost! * factor, currency };
   if (source === "source" && activity.costRange)
@@ -85,6 +113,10 @@ export function activityCostRange(activity: ActivityPrice, travelers: number, cu
     };
   if (source === "source" && activity.priceLevel === "PRICE_LEVEL_FREE")
     return { min: 0, max: 0, currency };
+  if (source === "official") {
+    const quote = activity.officialTicket!;
+    return { min: quote.amount * factor, max: quote.amount * factor, currency: quote.currency };
+  }
   if (source === "ai") {
     const estimate = activity.priceEstimate!;
     const amount = estimateAmount(estimate) * factor;
@@ -108,20 +140,27 @@ const priceLevels = {
   PRICE_LEVEL_EXPENSIVE: "Expensive",
   PRICE_LEVEL_VERY_EXPENSIVE: "Very expensive",
 };
-export function activityCostLabel(activity: ActivityPrice, travelers: number, currency: string) {
-  const source = activityPriceSource(activity);
-  const range = activityCostRange(activity, travelers, currency);
+export function activityCostLabel(
+  activity: ActivityPrice,
+  travelers: number,
+  currency: string,
+  visitDate?: string,
+) {
+  const source = activityPriceSource(activity, visitDate);
+  const range = activityCostRange(activity, travelers, currency, visitDate);
   if (!range)
     return activity.priceLevel
       ? `${priceLevels[activity.priceLevel]} · price unavailable`
       : "Price unavailable";
-  if (range.min === 0 && range.max === 0 && source !== "ai") return "Free";
+  if (range.min === 0 && range.max === 0 && source !== "ai" && source !== "official") return "Free";
   const estimateLabel =
-    source === "ai"
-      ? " estimate"
-      : source === "estimated" || (source === "source" && activity.costRange)
-        ? " est."
-        : "";
+    source === "official"
+      ? ` official ${officialPriceLabel(activity.officialTicket?.kind)}`
+      : source === "ai"
+        ? " estimate"
+        : source === "estimated" || (source === "source" && activity.costRange)
+          ? " est."
+          : "";
   return `${moneyRange(range.min, range.max, range.currency)}${range.currency !== currency ? ` ${range.currency}` : ""}${estimateLabel} · ${travelers === 1 ? "1 traveler" : `group of ${travelers}`}`;
 }
 export function totals(trip: Itinerary) {
@@ -130,7 +169,12 @@ export function totals(trip: Itinerary) {
     let max: number | null = 0;
     let unknown = 0;
     for (const activity of day.activities) {
-      const range = activityCostRange(activity, trip.input.travelers, trip.input.currency);
+      const range = activityCostRange(
+        activity,
+        trip.input.travelers,
+        trip.input.currency,
+        day.date,
+      );
       if (!range || range.currency !== trip.input.currency) {
         unknown++;
         continue;

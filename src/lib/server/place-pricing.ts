@@ -55,8 +55,13 @@ export function placePricing(
   };
 }
 
-export function compareAlternative(activity: Activity, place: PlaceCandidate, input: TripInput) {
-  const before = activityCostRange(activity, input.travelers, input.currency);
+export function compareAlternative(
+  activity: Activity,
+  place: PlaceCandidate,
+  input: TripInput,
+  visitDate?: string,
+) {
+  const before = activityCostRange(activity, input.travelers, input.currency, visitDate);
   const after = activityCostRange(placePricing(place), input.travelers, input.currency);
   if (!after || after.max === null) return "unknown";
   if (before?.currency === after.currency)

@@ -330,7 +330,7 @@ export function planningMessages(
                               (place.category === "food") !== (activity.category === "food")
                             )
                               return [];
-                            const reason = compareAlternative(activity, place, input);
+                            const reason = compareAlternative(activity, place, input, day.date);
                             if (
                               reason === "lower estimate" ||
                               reason === "free option; original price unknown"

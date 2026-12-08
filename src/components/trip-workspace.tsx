@@ -1141,6 +1141,7 @@ export function TripWorkspace({
           key={detail.id}
           activity={detail}
           trip={trip}
+          visitDate={day.date}
           onClose={() => setDetail(null)}
           onEdit={
             editable && !locked
