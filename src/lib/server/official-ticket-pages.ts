@@ -416,6 +416,25 @@ const estimateTopic =
   /\b(?:tickets?|admission|entry|entrance|tours?|visits?|activities|activity|fees?|rates?|prices?|tariffs?|museums?|galler(?:y|ies)|exhibits?|collections?|observator(?:y|ies)|gardens?|parks?|zoos?|aquariums?|cruises?|trails?|experiences?|theat(?:re|er)|temples?|monuments?|classes|workshops?|restaurants?|dining|meals?|menus?|spa|massage|heritage|historic|sightseeing)\b|博物[馆館]|美[术術][馆館]|展示|展[览覧]|入[场場馆館园園]|[门門]票|料金|[参參][观觀]|見学|ガイド|ツアー|体[验験]|[观観]光|散策|庭園|花[园園]|公[园園]|神社|寺院|[历歴]史|文化|餐[厅廳]|料理|食事|午餐|晚餐|菜[单單]|メニュー|[开開]館/i;
 const estimateUi =
   /^(?:(?:skip(?:\s+to)?|click|tap|press|sign\s+(?:in|up)|log\s+in|subscribe|newsletter|cookies?|accept\s+all|reject\s+all|select|choose|search|book\s+now|buy\s+tickets?|read\s+more|learn\s+more|view\s+menu|back\s+to|open\s+menu|close\s+menu|all\s+rights\s+reserved|privacy\s+policy|terms\s+(?:of|and)|loading|enable\s+javascript)\b|本文へ|メインコンテンツへ|クリック|ログイン|会員登録|ニュースレター|プライバシー|利用規約|メニューを[开開]く|読み込み|[请請]点[击擊]|[请請][选選][择擇]|登[录錄]|[隐隱]私政策|[订訂][阅閱]|接受所有|同意所有|[关關][闭閉]菜[单單]|正在加[载載])/i;
+const publicAccess =
+  /\b(?:free\s+(?:admission|entry|entrance|access|visits?|to\s+(?:visit|view|enter))|(?:admission|entry|entrance)\s*[:–—-]?\s*(?:is\s+)?free|(?:open|accessible)\s+to\s+(?:the\s+)?public|public(?:ly accessible)?\s+(?:art|sculptures?|plaza|square)|public\s+is\s+welcome\s+to\s+(?:visit|view|enjoy)|outdoor\s+(?:art|sculptures?|monuments?)|sidewalk\s+(?:markers?|monuments?))\b|入[場館園]無料|無料で見学|一般公開|免[费費](?:入[场場馆館]|[参參][观觀]|[开開]放|游[览覽])|公共(?:艺术|藝術|彫刻|广场|廣場)/i;
+const visitorFeeHeading =
+  /^(?:(?:(?:general|regular|standard|adult|museum)\s+)*(?:admission|entry|entrance)|visitor(?:\s+(?:admission|entry))?)(?:\s+(?:fees?|prices?|charges?))?\s*[:–—-]?$|^(?:入[場館園]料|[门門]票|票[价價]|入[场場][费費])\s*[:：]?$/i;
+const freeLabel = /^(?:free|no\s+(?:admission\s+)?charge|無料|免[费費])\s*[.!。]?$/i;
+
+function publicAccessSentences(line: string, limit: number) {
+  const sentences = line.split(/(?<=[.!?])\s+|(?<=[。！？])/u).filter(Boolean);
+  return [
+    ...new Set(
+      sentences.flatMap((sentence, index) => {
+        if (!publicAccess.test(sentence)) return [];
+        // Keep the adjacent complete context: a following restriction must not disappear.
+        const context = sentences.slice(Math.max(0, index - 1), index + 2).join(" ");
+        return context.length <= limit ? [context] : [];
+      }),
+    ),
+  ];
+}
 
 function estimateExcerpts(lines: string[]) {
   const seen = new Set<string>();
@@ -423,6 +442,10 @@ function estimateExcerpts(lines: string[]) {
     .flatMap((value, index) => {
       const line = clean(value);
       const topic = estimateTopic.test(line);
+      const publicContext = publicAccess.test(line);
+      const freePair =
+        (freeLabel.test(line) && visitorFeeHeading.test(clean(lines[index - 1] ?? ""))) ||
+        (visitorFeeHeading.test(line) && freeLabel.test(clean(lines[index + 1] ?? "")));
       const cjkDescription =
         (line.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu)?.length ?? 0) >= 18;
       const price =
@@ -430,20 +453,26 @@ function estimateExcerpts(lines: string[]) {
           line,
         );
       if (
-        line.length < 8 ||
+        (line.length < 8 && !freePair) ||
         line.length > 1200 ||
         line === "[Unrelated page content omitted]" ||
         estimateUi.test(line) ||
         !/[\p{L}]{3}/u.test(line) ||
-        (!topic && !price && !cjkDescription && line.split(" ").length < 7) ||
+        (!topic &&
+          !price &&
+          !publicContext &&
+          !freePair &&
+          !cjkDescription &&
+          line.split(" ").length < 7) ||
         seen.has(line.toLowerCase())
       )
         return [];
       seen.add(line.toLowerCase());
+      const relevant = publicContext ? (publicAccessSentences(line, 160)[0] ?? line) : line;
       const excerpt =
-        line.length <= 160
-          ? line
-          : `${line
+        relevant.length <= 160
+          ? relevant
+          : `${relevant
               .slice(0, 159)
               .replace(/\s+\S*$/, "")
               .trimEnd()}…`;
@@ -451,7 +480,12 @@ function estimateExcerpts(lines: string[]) {
         {
           line: excerpt,
           index,
-          score: (price ? 4 : 0) + (topic ? 2 : 0) + (line.length >= 35 ? 1 : 0),
+          score: freePair
+            ? 9
+            : (publicContext ? 5 : 0) +
+              (price ? 4 : 0) +
+              (topic ? 2 : 0) +
+              (line.length >= 35 ? 1 : 0),
         },
       ];
     })
@@ -686,7 +720,12 @@ function documentData(
   flushEstimate();
   const selected = new Set<number>();
   for (const [index, line] of lines.entries()) {
-    if (venuePrice.test(line) || fixedMeal.test(line) || regularService.test(line))
+    if (
+      venuePrice.test(line) ||
+      fixedMeal.test(line) ||
+      regularService.test(line) ||
+      publicAccess.test(line)
+    )
       for (let i = Math.max(0, index - 2); i <= Math.min(lines.length - 1, index + 4); i++)
         selected.add(i);
     if (condition.test(line)) selected.add(index);
@@ -696,7 +735,13 @@ function documentData(
   for (const [index, line] of lines.entries()) {
     if (!selected.has(index)) continue;
     if (previous >= 0 && index > previous + 1) evidence.push("[Unrelated page content omitted]");
-    evidence.push(line);
+    if (line.length > 1200 && publicAccess.test(line)) {
+      const sentences = publicAccessSentences(line, 1200);
+      for (const sentence of sentences) {
+        evidence.push("[Unrelated page content omitted]", sentence);
+      }
+      if (sentences.length) evidence.push("[Unrelated page content omitted]");
+    } else evidence.push(line);
     previous = index;
   }
   for (const offer of new Set(offers)) {
@@ -723,7 +768,15 @@ function documentData(
     lines: bounded ? evidence : [],
     ...(includeMenu && boundedMenu && menuEvidence.length ? { menuLines: menuEvidence } : {}),
     ...(includeEstimateContext && estimateLines.length
-      ? { estimateLines: estimateExcerpts(estimateLines).map((item) => item.line) }
+      ? {
+          estimateLines: estimateExcerpts(
+            estimateLines.flatMap((line) =>
+              line.length > 1200 && publicAccess.test(line)
+                ? publicAccessSentences(line, 1200)
+                : [line],
+            ),
+          ).map((item) => item.line),
+        }
       : {}),
     links: links.sort((a, b) => b.score - a.score),
   };

@@ -2,6 +2,8 @@ import { z } from "zod";
 
 export const officialPriceKindSchema = z.enum(["set-meal", "standard-activity"]);
 export type OfficialPriceKind = z.infer<typeof officialPriceKindSchema>;
+export const officialFreeVisitSchema = z.enum(["admission", "public-viewing"]);
+export type OfficialFreeVisit = z.infer<typeof officialFreeVisitSchema>;
 
 export const officialPriceSourceUrlSchema = z
   .string()
@@ -25,8 +27,13 @@ export const officialTicketQuoteSchema = z
     checkedAt: z.iso.datetime(),
     visitDate: z.iso.date(),
     kind: officialPriceKindSchema.optional(),
+    freeVisit: officialFreeVisitSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine((price) => !price.freeVisit || (price.amount === 0 && !price.kind), {
+    message: "A free visit must have zero admission cost.",
+    path: ["freeVisit"],
+  });
 
 export type OfficialTicketQuote = z.infer<typeof officialTicketQuoteSchema>;
 

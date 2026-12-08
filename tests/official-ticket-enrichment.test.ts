@@ -214,6 +214,44 @@ describe("automatic official admission price enrichment", () => {
       lines: ["Public visit information for google-museum-alternative."],
     });
   });
+
+  it("keeps public viewing and a guided visit to the same venue independently priced", async () => {
+    vi.mocked(officialTicketPrice).mockImplementation(async (_id, _date, options) => {
+      if (!options.freeVisitContext?.exteriorVisit) return found(2500);
+      return {
+        status: "found",
+        price: {
+          amount: 0,
+          freeVisit: "public-viewing",
+          currency: options.freeVisitContext.currency,
+          evidence: "A pedestrian public plaza provides views of the exterior.",
+          sourceUrl: "https://official.example/visit",
+          checkedAt,
+        },
+      };
+    });
+    const trip = fixture([
+      stop("viewing", {
+        googlePlaceId: "google-shared",
+        category: "sightseeing",
+        description: "See the building exterior from the public plaza.",
+      }),
+      stop("tour", {
+        googlePlaceId: "google-shared",
+        category: "sightseeing",
+        description: "Take a guided tour of the building.",
+      }),
+    ]);
+    const result = await enrichOfficialTicketPrices(trip, {});
+    const [viewing, tour] = result.days[0].activities;
+    expect(viewing.officialTicket).toMatchObject({ amount: 0, freeVisit: "public-viewing" });
+    expect(tour.officialTicket).toMatchObject({ amount: 2500 });
+    expect(tour.officialTicket).not.toHaveProperty("freeVisit");
+    expect(vi.mocked(officialTicketPrice).mock.calls[0][2].pageCache).toBe(
+      vi.mocked(officialTicketPrice).mock.calls[1][2].pageCache,
+    );
+    expect(vi.mocked(officialTicketPrice).mock.calls[1][2]).not.toHaveProperty("freeVisitContext");
+  });
   it("verifies each visit date but passes one request-owned page cache across dates", async () => {
     const trip = fixture();
     const nextDay = makeDemoTrip(defaultTripInput())!.days[1];

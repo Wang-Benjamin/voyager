@@ -206,6 +206,8 @@ export function ActivityEditor({
       ...(activity &&
       !identityChanged &&
       (!resolved || resolved.id === activity.placeId) &&
+      (!activity.officialTicket?.freeVisit ||
+        (values.category === activity.category && values.description === activity.description)) &&
       activity.officialTicket?.visitDate === trip.days.find((day) => day.id === values.dayId)?.date
         ? { officialTicket: activity.officialTicket }
         : {}),

@@ -95,6 +95,33 @@ describe("official ticket price lookup", () => {
     });
   });
 
+  it("uses explicit free public admission without consuming an estimation call", async () => {
+    const sourceUrl = "https://museum.org/visit";
+    const evidence = "General admission is free and open to the public.";
+    mocks.pages.mockResolvedValue([{ url: sourceUrl, lines: [evidence] }]);
+    const reportEvidence = vi.fn();
+    await expect(
+      officialTicketPrice("place_id", visitDate, {
+        signal: new AbortController().signal,
+        website: "https://museum.org/",
+        freeVisitContext: { currency: "EUR", exteriorVisit: false },
+        onWebsiteEvidence: reportEvidence,
+      }),
+    ).resolves.toEqual({
+      status: "found",
+      price: {
+        amount: 0,
+        currency: "EUR",
+        freeVisit: "admission",
+        sourceUrl,
+        evidence,
+        checkedAt: expect.any(String),
+      },
+    });
+    expect(mocks.extract).not.toHaveBeenCalled();
+    expect(reportEvidence).not.toHaveBeenCalled();
+  });
+
   it("skips provider and website requests in demo mode", async () => {
     mocks.demo.mockReturnValue(true);
     await expect(

@@ -44,7 +44,7 @@ const completion = (value: unknown) =>
   new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(value) } }] }));
 const publishedAmounts = new Map([
   ["canonical-0", 1500],
-  ["canonical-1", 1800],
+  ["canonical-1", 0],
   ["canonical-3", 1900],
 ]);
 
@@ -72,7 +72,12 @@ beforeEach(async () => {
             amount,
             currency: "USD",
             sourceUrl: `https://museum.example/${placeId}/admission`,
-            evidence: `Adult general admission: USD ${amount / 100}`,
+            evidence:
+              amount === 0
+                ? "The sculpture is visible from the public sidewalk."
+                : `Adult general admission: USD ${amount / 100}`,
+            ...(amount === 0 &&
+              options.freeVisitContext && { freeVisit: "public-viewing" as const }),
             checkedAt: "2026-12-07T12:00:00Z",
           },
         };
@@ -288,9 +293,11 @@ describe("final recommendation pricing and persistence", () => {
       (option) => option.placeId === "canonical-1",
     )!;
     expect(quotedAlternative.officialTicket).toMatchObject({
-      amount: 1800,
+      amount: 0,
+      freeVisit: "public-viewing",
       visitDate: input.startDate,
     });
+    expect(activityCostLabel(quotedAlternative, 2, "USD", input.startDate)).toBe("Free to view");
     expect(quotedAlternative.priceEstimate).toBeUndefined();
     expect(activity.alternatives?.map((option) => option.name)).toContain("Flatiron Building");
     const flatiron = activity.alternatives!.find((option) => option.name === "Flatiron Building")!;

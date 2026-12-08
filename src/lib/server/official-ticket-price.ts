@@ -11,6 +11,7 @@ import { googlePhotoPlaceIdSchema } from "../domain/place-photo";
 import { googleOfficialWebsite } from "./google";
 import { loadOfficialTicketPages, websitePriceEvidence } from "./official-ticket-pages";
 import { extractOfficialVenuePrice } from "./official-ticket-extraction";
+import { freeOfficialVisit } from "./official-free-visit";
 import { menuPriceEvidence } from "./official-menu-evidence";
 
 // Caller-owned, request-lifetime cache only. Never persist website/page contents.
@@ -32,6 +33,7 @@ export async function officialTicketPrice(
     kind?: OfficialPriceKind;
     onMenuEvidence?: (evidence: OfficialMenuEvidence) => void;
     onWebsiteEvidence?: (evidence: OfficialWebsiteEvidence) => void;
+    freeVisitContext?: { currency: string; exteriorVisit: boolean };
   },
 ): Promise<OfficialTicketPriceResult> {
   options.signal.throwIfAborted();
@@ -42,7 +44,7 @@ export async function officialTicketPrice(
     return { status: "unavailable", website: null };
   const signal = AbortSignal.any([options.signal, AbortSignal.timeout(20000)]);
   const includeMenu = options.kind === "set-meal";
-  const includeEstimateContext = Boolean(options.onWebsiteEvidence);
+  const includeEstimateContext = Boolean(options.onWebsiteEvidence || options.freeVisitContext);
   let website: string | null = null;
   try {
     let loadedPages = options.pageCache?.get(placeId);
@@ -85,6 +87,19 @@ export async function officialTicketPrice(
     if (!website) return { status: "unavailable", website: null };
     const pages = loaded.pages;
     signal.throwIfAborted();
+    if (!options.kind && options.freeVisitContext) {
+      const freeVisit = freeOfficialVisit(pages, visitDate, options.freeVisitContext);
+      if (freeVisit)
+        return {
+          status: "found",
+          price: {
+            ...freeVisit,
+            amount: 0,
+            currency: options.freeVisitContext.currency,
+            checkedAt: new Date().toISOString(),
+          },
+        };
+    }
     if (options.onWebsiteEvidence) {
       const evidence = websitePriceEvidence(pages);
       if (evidence) options.onWebsiteEvidence(evidence);

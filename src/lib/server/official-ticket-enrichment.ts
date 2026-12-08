@@ -13,15 +13,21 @@ import { officialTicketPrice, type OfficialTicketPageCache } from "./official-ti
 
 type Place = Activity | ActivityAlternative;
 type Quote = NonNullable<Place["officialTicket"]>;
+type AdmissionIntent = "general" | "exterior" | "ticketed";
 type Lookup = {
   placeId: string;
   visitDate: string;
   kind?: OfficialPriceKind;
   website?: string;
   priority: number;
+  admissionIntent?: AdmissionIntent;
 };
-const identity = (placeId: string, visitDate: string, kind?: OfficialPriceKind) =>
-  JSON.stringify([placeId, visitDate, kind ?? "adult-admission"]);
+const identity = (
+  placeId: string,
+  visitDate: string,
+  kind?: OfficialPriceKind,
+  intent?: AdmissionIntent,
+) => JSON.stringify([placeId, visitDate, kind ?? "adult-admission", intent]);
 const priceKind = (place: Place): OfficialPriceKind | undefined =>
   place.category === "food"
     ? "set-meal"
@@ -32,10 +38,36 @@ const canonicalId = (place: Place) => {
   const googleId = googlePhotoPlaceIdSchema.safeParse(place.googlePlaceId);
   return googleId.success ? googleId.data : place.placeId || null;
 };
+function admissionIntent(place: Place, kind?: OfficialPriceKind): AdmissionIntent | undefined {
+  if (kind) return undefined;
+  const description = [
+    place.description,
+    "recommendationReason" in place ? place.recommendationReason : "",
+  ]
+    .join(" ")
+    .replace(/\bself[- ]guided\b/gi, "");
+  if (
+    /\b(?:guided (?:tour|visit)|private tour|paid (?:tour|entry|admission)|ticketed|book (?:a |the )?tour|buy (?:a |the )?ticket)\b/i.test(
+      description,
+    )
+  )
+    return "ticketed";
+  return /\b(?:exterior|outside|outdoors?|public plaza|sidewalk|street[- ]level)\b/i.test(
+    description,
+  )
+    ? "exterior"
+    : "general";
+}
+
 function savedQuote(place: Place, date: string) {
   const quote = usableOfficialTicket(place, date);
   const parsed = officialTicketQuoteSchema.safeParse(quote);
-  return parsed.success && quote?.kind === priceKind(place) ? quote : null;
+  const kind = priceKind(place);
+  return parsed.success &&
+    quote?.kind === kind &&
+    (!quote?.freeVisit || admissionIntent(place, kind) !== "ticketed")
+    ? quote
+    : null;
 }
 const validAmount = (value: number | null | undefined) =>
   value != null && Number.isSafeInteger(value) && value >= 0 && value <= 1000000000;
@@ -99,9 +131,10 @@ export async function enrichOfficialTicketPrices<T extends Itinerary>(
         const placeId = canonicalId(place);
         if (!placeId) continue;
         const kind = priceKind(place);
+        const intent = admissionIntent(place, kind);
         if (kind === "set-meal" && (start < 11 * 60 || start >= 15 * 60))
           visitsOutsideLunch.add(placeId);
-        const key = identity(placeId, day.date, kind);
+        const key = identity(placeId, day.date, kind, intent);
         const existing = savedQuote(place, day.date);
         if (existing) quotes.set(key, existing);
         if (existing) continue;
@@ -118,6 +151,7 @@ export async function enrichOfficialTicketPrices<T extends Itinerary>(
             placeId,
             visitDate: day.date,
             kind,
+            admissionIntent: intent,
             ...(hasWebsite && { website }),
             priority,
           });
@@ -153,6 +187,12 @@ export async function enrichOfficialTicketPrices<T extends Itinerary>(
                 pageCache,
                 ...(item.website !== undefined && { website: item.website }),
                 ...(item.kind && { kind: item.kind }),
+                ...((item.admissionIntent === "general" || item.admissionIntent === "exterior") && {
+                  freeVisitContext: {
+                    currency: trip.input.currency,
+                    exteriorVisit: item.admissionIntent === "exterior",
+                  },
+                }),
                 ...(websiteEvidence &&
                   item.priority === 0 && {
                     onWebsiteEvidence: (evidence: OfficialWebsiteEvidence) => {
@@ -194,7 +234,8 @@ export async function enrichOfficialTicketPrices<T extends Itinerary>(
   const apply = <P extends Place>(place: P, date: string): P => {
     const placeId = canonicalId(place);
     if (!placeId || savedQuote(place, date)) return place;
-    const quote = quotes.get(identity(placeId, date, priceKind(place)));
+    const kind = priceKind(place);
+    const quote = quotes.get(identity(placeId, date, kind, admissionIntent(place, kind)));
     if (!quote) return place;
     changed = true;
     return { ...place, officialTicket: quote };

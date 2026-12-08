@@ -115,6 +115,8 @@ export function activityCostRange(
     return { min: 0, max: 0, currency };
   if (source === "official") {
     const quote = activity.officialTicket!;
+    if (quote.amount === 0 && quote.freeVisit)
+      return { min: 0, max: 0, currency: currency || quote.currency };
     return { min: quote.amount * factor, max: quote.amount * factor, currency: quote.currency };
   }
   if (source === "ai") {
@@ -152,6 +154,12 @@ export function activityCostLabel(
     return activity.priceLevel
       ? `${priceLevels[activity.priceLevel]} · price unavailable`
       : "Price unavailable";
+  if (
+    source === "official" &&
+    activity.officialTicket?.amount === 0 &&
+    activity.officialTicket.freeVisit
+  )
+    return activity.officialTicket.freeVisit === "admission" ? "Free admission" : "Free to view";
   if (range.min === 0 && range.max === 0 && source !== "ai" && source !== "official") return "Free";
   const estimateLabel =
     source === "official"

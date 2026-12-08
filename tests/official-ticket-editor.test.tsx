@@ -3,19 +3,23 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ActivityEditor } from "@/components/activity-editor";
 import { defaultTripInput, makeDemoTrip } from "@/lib/domain/demo";
+import type { OfficialFreeVisit } from "@/lib/domain/official-ticket-price";
 
 afterEach(cleanup);
 
-function fixture() {
+function fixture(freeVisit?: OfficialFreeVisit) {
   const trip = makeDemoTrip(defaultTripInput())!;
   const activity = trip.days[0].activities[0];
   activity.officialTicket = {
-    amount: 1800,
+    amount: freeVisit ? 0 : 1800,
     currency: trip.input.currency,
-    evidence: "Adult general admission EUR 18.00",
+    evidence: freeVisit
+      ? "The public sculpture is free to view."
+      : "Adult general admission EUR 18.00",
     sourceUrl: "https://museum.example/tickets",
     checkedAt: "2026-12-07T00:00:00Z",
     visitDate: trip.days[0].date,
+    ...(freeVisit && { freeVisit }),
   };
   const onSave = vi.fn().mockResolvedValue(undefined);
   render(
@@ -61,5 +65,15 @@ it("does not retain an official quote for a different visit day", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Save activity" }));
   await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
   expect(onSave.mock.calls[0][1]).toBe(trip.days[1].id);
+  expect(onSave.mock.calls[0][0].officialTicket).toBeUndefined();
+});
+
+it("does not carry a free public viewing price over to a newly described guided visit", async () => {
+  const { onSave } = fixture("public-viewing");
+  fireEvent.change(screen.getByLabelText(/Description/i), {
+    target: { value: "Join a guided tour of the building." },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save activity" }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
   expect(onSave.mock.calls[0][0].officialTicket).toBeUndefined();
 });

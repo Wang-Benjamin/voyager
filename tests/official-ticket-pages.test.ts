@@ -294,6 +294,78 @@ describe("safe official ticket page reading", () => {
     expect(requests).toHaveLength(1);
   });
 
+  it.each([
+    "Free to visit",
+    "Free admission",
+    "Open to the public",
+    "Public art",
+    "Outdoor sculpture",
+    "Public plaza",
+    "Sidewalk marker",
+  ])("retains short visitor access evidence without inferring its price: %s", async (line) => {
+    fixtures.set("/", { html: `<main><p>${line}</p></main>` });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true });
+    expect(pages[0].lines).toContain(line);
+    expect(pages[0].estimateLines).toContain(line);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("retains adjacent fee-heading/free pairs while leaving parking and discounts out of estimate context", async () => {
+    fixtures.set("/", {
+      html: `<main><h2>Admission</h2><p>Free</p><p>Free parking</p><p>Discounts available</p></main>`,
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true });
+    expect(pages[0].lines.slice(0, 2)).toEqual(["Admission", "Free"]);
+    expect(pages[0].estimateLines).toEqual(["Admission", "Free"]);
+    fixtures.set("/", {
+      html: `<main><h2>Visitor fee</h2><p>Free</p></main><nav><p>Free admission for newsletter signups</p></nav><p hidden>Free public access after logging in</p>`,
+    });
+    const next = await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true });
+    expect(next[0].lines).toEqual(["Visitor fee", "Free"]);
+    expect(next[0].estimateLines).toEqual(["Visitor fee", "Free"]);
+  });
+
+  it("keeps a complete public-access sentence near a long paragraph's end as original source evidence", async () => {
+    const background =
+      "The work's painted steel planes reflect the artist's experiments with colour and form. ".repeat(
+        16,
+      );
+    const access = "The public is welcome to view the outdoor sculpture at any time.";
+    const paragraph = `${background}${access}`;
+    fixtures.set("/", { html: `<main><p>${paragraph}</p></main>` });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true });
+    expect(pages[0].lines.some((line) => line.includes(access))).toBe(true);
+    expect(pages[0].estimateLines!.some((line) => line.includes(access))).toBe(true);
+    expect(pages[0].lines.every((line) => line.length <= 1200)).toBe(true);
+    expect(pages[0].lines).not.toContain(paragraph);
+    expect(pages[0].lines).toContain("[Unrelated page content omitted]");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("retains the entire eligible paragraph and an untruncated free-admission sentence at its end", async () => {
+    const access = "Admission is free and the exhibition is open to the public.";
+    const paragraph = `${"Visitors encounter restored architectural details and archival material. ".repeat(6)}${access}`;
+    fixtures.set("/", { html: `<main><p>${paragraph}</p></main>` });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true });
+    expect(pages[0].lines).toContain(paragraph);
+    expect(pages[0].estimateLines!.some((line) => line.includes(access))).toBe(true);
+    expect(pages[0].estimateLines!.every((line) => line.length <= 160)).toBe(true);
+  });
+
+  it("does not drop adjacent visitor restrictions when extracting a public-access sentence from a long paragraph", async () => {
+    const background =
+      "The historic collection contains drawings and architectural models. ".repeat(24);
+    fixtures.set("/", {
+      html: `<main><p>${background}Admission is free. Members only may enter.</p></main>`,
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true });
+    const freeEvidence = pages[0].lines.find((line) => line.includes("Admission is free."));
+    expect(freeEvidence).toContain("Members only may enter.");
+    expect(pages[0].estimateLines?.find((line) => line.includes("Admission is free."))).toContain(
+      "Members only may enter.",
+    );
+  });
+
   it("accepts a pinned public IPv6 peer and same-site HTTPS redirects", async () => {
     mocks.lookup.mockResolvedValue([{ address: "2606:4700:4700::1111", family: 6 }]);
     fixtures.set("www.venue.org/start", {

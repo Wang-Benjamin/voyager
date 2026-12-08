@@ -109,6 +109,63 @@ describe("stored official adult ticket schema", () => {
 });
 
 describe("official adult admission price selection", () => {
+  it.each([
+    { freeVisit: "admission" as const, label: "Free admission" },
+    { freeVisit: "public-viewing" as const, label: "Free to view" },
+  ])("counts explicit $freeVisit as zero in the trip currency", ({ freeVisit, label }) => {
+    const { trip, activity, quote, date } = fixture();
+    activity.officialTicket = { ...quote, amount: 0, currency: "EUR", freeVisit };
+    expect(activityPriceSource(activity, date)).toBe("official");
+    expect(activityCostRange(activity, 3, "USD", date)).toEqual({
+      min: 0,
+      max: 0,
+      currency: "USD",
+    });
+    expect(activityCostLabel(activity, 3, "USD", date)).toBe(label);
+    expect(totals(trip)).toMatchObject({ total: 0, totalMax: 0, unknown: 0 });
+    expect(activityCostLabel(activity, 3, "USD", trip.days[1].date)).not.toContain("Free");
+    expect(activityCost(activity, 3, trip.days[1].date)).toBe(1200);
+  });
+
+  it("keeps a generic older foreign zero quote distinct from explicitly verified free visits", () => {
+    const { trip, activity, quote, date } = fixture();
+    activity.officialTicket = { ...quote, amount: 0, currency: "EUR" };
+    expect(activityCostRange(activity, 3, "USD", date)).toEqual({
+      min: 0,
+      max: 0,
+      currency: "EUR",
+    });
+    expect(activityCostLabel(activity, 3, "USD", date)).toBe(
+      "€0.00 EUR official adult admission · group of 3",
+    );
+    expect(totals(trip)).toMatchObject({ total: 0, unknown: 1 });
+  });
+
+  it.each([
+    { cost: 500, costStatus: "user" as const, expected: "user", amount: 500 },
+    { cost: 700, costStatus: "source" as const, expected: "source", amount: 700 },
+    { costRange: { min: 1000, max: 2000, currency: "USD" }, expected: "source", amount: 1000 },
+    { priceLevel: "PRICE_LEVEL_FREE" as const, expected: "source", amount: 0 },
+  ])(
+    "keeps user and direct provider price priority ahead of explicit free metadata: %j",
+    ({ expected, amount, ...patch }) => {
+      const { activity, quote, date } = fixture();
+      const selected = {
+        ...activity,
+        officialTicket: {
+          ...quote,
+          amount: 0,
+          currency: "EUR",
+          freeVisit: "public-viewing" as const,
+        },
+        ...patch,
+      };
+      expect(activityPriceSource(selected, date)).toBe(expected);
+      expect(activityCost(selected, 2, date)).toBe(amount);
+      expect(activityCostLabel(selected, 2, "USD", date)).not.toBe("Free to view");
+    },
+  );
+
   it("uses a fixed per-adult amount before AI and legacy estimates, without multiplying twice", () => {
     const { activity, date } = fixture();
     activity.cost = 800;

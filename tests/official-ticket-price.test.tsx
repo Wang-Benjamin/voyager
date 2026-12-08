@@ -63,6 +63,134 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("stored official adult admission", () => {
+  it.each([
+    { freeVisit: "admission" as const, label: "Free admission" },
+    { freeVisit: "public-viewing" as const, label: "Free to view" },
+  ])(
+    "shows scoped $label in activity details with evidence, source and date",
+    async ({ freeVisit, label }) => {
+      const { trip, place, visitDate } = fixture();
+      const evidence =
+        freeVisit === "admission"
+          ? "General admission to the permanent collection is free."
+          : "The public promenade offers free exterior viewing. Guided visits are separately ticketed.";
+      const freePlace = {
+        ...place,
+        officialTicket: {
+          ...place.officialTicket!,
+          amount: 0,
+          currency: "USD",
+          freeVisit,
+          evidence,
+        },
+      };
+      render(
+        <ActivityDetails
+          activity={freePlace}
+          trip={trip}
+          visitDate={visitDate}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.getAllByText(label, { exact: true })).toHaveLength(2);
+      expect(screen.getByText(evidence)).toBeTruthy();
+      expect(screen.getByText(/Checked Dec 7, 2026/).textContent).toContain(visitDate);
+      expect(
+        screen.getByRole("link", { name: "View official visit source" }).getAttribute("href"),
+      ).toBe(freePlace.officialTicket.sourceUrl);
+      expect(screen.queryByText(/Published adult admission/)).toBeNull();
+      expect(screen.queryByText(/Rough estimate for/)).toBeNull();
+      if (freeVisit === "public-viewing")
+        expect(
+          screen.getByText(/Paid entry, tours and guided visits are not included/),
+        ).toBeTruthy();
+      await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
+      expect(mocks.api.mock.calls[0][0]).toBe("places/details");
+    },
+  );
+
+  it.each([
+    { freeVisit: "admission" as const, label: "Free admission" },
+    { freeVisit: "public-viewing" as const, label: "Free to view" },
+  ])(
+    "shows $label for a saved alternative without changing selection or the original trip",
+    ({ freeVisit, label }) => {
+      const { trip, place } = fixture();
+      const day = trip.days[0];
+      const current = day.activities.find((activity) => activity.category !== "food")!;
+      current.alternatives = [
+        {
+          ...current.alternatives![0],
+          category: current.category,
+          location: current.location,
+          cost: null,
+          costRange: null,
+          priceLevel: null,
+          costStatus: "unknown",
+          officialTicket: {
+            ...place.officialTicket!,
+            amount: 0,
+            currency: "USD",
+            freeVisit,
+            evidence: "Public access is free; optional guided visits are charged separately.",
+          },
+          name: "Public viewpoint",
+          placeId: "public_viewpoint",
+          googlePlaceId: "public_viewpoint",
+          recommendationReason: "Another public stop nearby.",
+        },
+      ];
+      const snapshot = structuredClone(trip);
+      const onAccept = vi.fn();
+      render(
+        <AlternativePicker
+          trip={trip}
+          dayId={day.id}
+          activityId={current.id}
+          busy={false}
+          onClose={vi.fn()}
+          onAccept={onAccept}
+        />,
+      );
+      const radio = screen.getByRole("radio", { name: "Public viewpoint" }) as HTMLInputElement;
+      const card = within(radio.closest("li")!);
+      expect(card.getAllByText(label, { exact: true })).toHaveLength(2);
+      const source = card.getByRole("link", { name: "View official visit source" });
+      expect(source.closest("label")).toBeNull();
+      fireEvent.click(source);
+      expect(radio.checked).toBe(false);
+      fireEvent.click(radio);
+      expect(screen.getByRole("region", { name: "Replacement preview" })).toBeTruthy();
+      expect(
+        (screen.getByRole("button", { name: "Apply replacement" }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+      expect(onAccept).not.toHaveBeenCalled();
+      expect(mocks.api).not.toHaveBeenCalled();
+      expect(trip).toEqual(snapshot);
+    },
+  );
+
+  it("keeps a selected paid user activity price while presenting the narrower free public-viewing source", async () => {
+    const { trip, place, visitDate } = fixture();
+    render(
+      <ActivityDetails
+        activity={{
+          ...place,
+          cost: 5000,
+          costStatus: "user",
+          officialTicket: { ...place.officialTicket!, amount: 0, freeVisit: "public-viewing" },
+        }}
+        trip={trip}
+        visitDate={visitDate}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("€100.00 · group of 2", { exact: true })).toBeTruthy();
+    expect(screen.getByText("Budget uses the current activity price.")).toBeTruthy();
+    expect(screen.getByText(/Paid entry, tours and guided visits are not included/)).toBeTruthy();
+    await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
+  });
+
   it("renders the matching quote, evidence, date and official source without requests or a check button", () => {
     const { place, visitDate } = fixture();
     const original = structuredClone(place);
