@@ -37,7 +37,7 @@ import {
   LockKeyhole,
 } from "lucide-react";
 import { type Activity, type Itinerary, type RouteLeg, type TripDay } from "@/lib/domain/schema";
-import { activityCostLabel, durationLabel, localDate } from "@/lib/domain/itinerary";
+import { activityCostLabel, durationLabel } from "@/lib/domain/itinerary";
 import { Button } from "./ui";
 
 const categoryIcons = {
@@ -216,12 +216,7 @@ export function Timeline(props: Props) {
   return (
     <section className="timeline-panel" aria-labelledby="day-title">
       <header className="panel-heading">
-        <div>
-          <p className="day-date">
-            {localDate(props.day.date, { weekday: "long", month: "short", day: "numeric" })}
-          </p>
-          <h2 id="day-title">{props.day.title}</h2>
-        </div>
+        <h2 id="day-title">{props.day.title}</h2>
         {props.editable ? (
           <Button
             variant="ghost"

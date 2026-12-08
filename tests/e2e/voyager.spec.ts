@@ -2,7 +2,7 @@ import { test as base, expect, type Page, type BrowserContext } from "@playwrigh
 import AxeBuilder from "@axe-core/playwright";
 import { randomUUID } from "node:crypto";
 import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
-import { clock, minutes, toItinerary } from "../../src/lib/domain/itinerary";
+import { clock, localDate, minutes, toItinerary } from "../../src/lib/domain/itinerary";
 import { dateAfter, localToday } from "../../src/lib/domain/planning";
 import { type Itinerary, type Plan } from "../../src/lib/domain/schema";
 
@@ -20,12 +20,14 @@ async function register(context: BrowserContext, username = unique()) {
   const response = await context.request.post("/api/auth", {
     data: { username, email: `${username}@example.test`, password: "Disposable-test-12345" },
   });
-  await expect(response).toBeOK();
+  await expect(response, "Demo registration should succeed").toBeOK();
   return (await response.json()).profile as { uid: string; username: string };
 }
-async function saveFixture(context: BrowserContext) {
+async function saveFixture(context: BrowserContext, title?: string) {
+  const itinerary = makeDemoTrip(defaultTripInput())!;
+  if (title) itinerary.title = title;
   const response = await context.request.post("/api/plans", {
-    data: { itinerary: makeDemoTrip(defaultTripInput()), mutationId: randomUUID() },
+    data: { itinerary, mutationId: randomUUID() },
   });
   await expect(response).toBeOK();
   return (await response.json()).plan as Plan;
@@ -38,9 +40,13 @@ async function fillTrip(page: Page) {
   await page.getByLabel("Start date", { exact: true }).fill(start);
   await page.getByLabel("End date", { exact: true }).fill(dateAfter(start, 2));
 }
-async function sample(page: Page) {
+async function sample(page: Page, currency?: Itinerary["input"]["currency"]) {
   await page.goto("/");
   await fillTrip(page);
+  if (currency) {
+    await page.getByRole("combobox", { name: "Currency", exact: true }).click();
+    await page.getByRole("option", { name: currency, exact: true }).click();
+  }
   await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Lisbon, at your pace", exact: true }),
@@ -134,24 +140,51 @@ test("late city responses never replace newer suggestions", async ({ page }) => 
   await expect(page.getByRole("option", { name: "Lisbon, Portugal", exact: true })).toHaveCount(0);
   await expect(page.getByRole("option", { name: "Tokyo, Japan", exact: true })).toBeVisible();
 });
-test("new trips start blank and constrain dates to today and fourteen days", async ({ page }) => {
-  await page.goto("/");
-  const start = page.getByLabel("Start date", { exact: true });
-  const end = page.getByLabel("End date", { exact: true });
-  await expect(start).toHaveValue("");
-  await expect(end).toHaveValue("");
-  await expect(start).toHaveAttribute("min", localToday());
-  await expect(end).toBeDisabled();
-  await fillTrip(page);
-  const selected = await start.inputValue();
-  await expect(end).toHaveAttribute("min", selected);
-  await expect(end).toHaveAttribute("max", dateAfter(selected, 13));
-  await end.fill(dateAfter(selected, 14));
-  await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
-  await expect(page.getByText("Plan up to 14 days at a time.", { exact: true })).toBeVisible();
-  await start.fill(dateAfter(localToday(), -1));
-  await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
-  await expect(page.getByText("Choose today or a future date.", { exact: true })).toBeVisible();
+test.describe("English trip dates", () => {
+  test.use({ locale: "zh-CN" });
+
+  test("start blank and constrain dates to today and fourteen days", async ({ page }) => {
+    await page.clock.setFixedTime(new Date(2027, 5, 10, 12));
+    await page.goto("/");
+    const start = page.getByLabel("Start date", { exact: true });
+    const end = page.getByLabel("End date", { exact: true });
+    const startTrigger = page.getByRole("button", { name: "Choose start date", exact: true });
+    const endTrigger = page.getByRole("button", { name: "Choose end date", exact: true });
+    await expect(start).toHaveValue("");
+    await expect(end).toHaveValue("");
+    await expect(start).toHaveAttribute("placeholder", "MM/DD/YYYY");
+    await expect(end).toHaveAttribute("placeholder", "MM/DD/YYYY");
+    await expect(end).toBeDisabled();
+    await expect(endTrigger).toBeDisabled();
+    await expect(page.getByRole("combobox", { name: "Currency", exact: true })).toHaveText("USD");
+    await expect(
+      page.getByText("Make it yours, one stop at a time.", { exact: false }),
+    ).toHaveCount(0);
+    await page.getByLabel("Destination", { exact: true }).fill("Lisbon, Portugal");
+
+    await startTrigger.press("Enter");
+    const startPicker = page.getByRole("dialog", { name: "Choose start date", exact: true });
+    await expect(startPicker.getByText("June 2027", { exact: true })).toBeVisible();
+    const day = (dialog: typeof startPicker, iso: string) =>
+      dialog.locator(`[data-day="${iso}"]`).getByRole("button");
+    await expect(day(startPicker, "2027-06-09")).toBeDisabled();
+    await day(startPicker, "2027-06-10").press("Enter");
+    await expect(start).toHaveValue("06/10/2027");
+    await expect(startTrigger).toBeFocused();
+
+    await endTrigger.click();
+    const endPicker = page.getByRole("dialog", { name: "Choose end date", exact: true });
+    await expect(day(endPicker, "2027-06-09")).toBeDisabled();
+    await expect(day(endPicker, "2027-06-24")).toBeDisabled();
+    await day(endPicker, "2027-06-23").click();
+    await expect(end).toHaveValue("06/23/2027");
+    await end.fill("06/24/2027");
+    await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
+    await expect(page.getByText("Plan up to 14 days at a time.", { exact: true })).toBeVisible();
+    await start.fill("06/09/2027");
+    await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
+    await expect(page.getByText("Choose today or a future date.", { exact: true })).toBeVisible();
+  });
 });
 test("budget help is tucked into its label and empty amounts have readable errors", async ({
   page,
@@ -450,7 +483,7 @@ test("manual activities can be added, moved between days, and removed", async ({
   await sample(page);
   await page.getByRole("button", { name: "Add activity", exact: true }).click();
   await page.getByLabel("Activity name", { exact: true }).fill("Sunset by the river");
-  await page.getByLabel("Cost (EUR)", { exact: true }).fill("12.50");
+  await page.getByLabel("Cost (USD)", { exact: true }).fill("12.50");
   await page.getByRole("button", { name: "Save activity", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Sunset by the river", exact: true }),
@@ -660,7 +693,8 @@ test("two coffee requests apply and undo removes only the second cafe", async ({
 test("reviews cheaper options from the shortcut or manual input, then applies and undoes the swap", async ({
   page,
 }) => {
-  await sample(page);
+  // Lisbon's demo prices are in EUR. A USD trip has no comparable estimates.
+  await sample(page, "EUR");
   const stops = page.locator(".timeline-item");
   const original = await stops.allTextContents();
   const dialog = page.getByRole("dialog");
@@ -1185,9 +1219,7 @@ test("guest registration saves the same draft and renders an initial avatar", as
   await expect(page.getByLabel(`Account: ${username}`, { exact: true })).toContainText("T");
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "My trips", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "Lisbon, at your pace", exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Lisbon", exact: true })).toBeVisible();
   await expect(page.locator('input[type="file"]')).toHaveCount(0);
 });
 test("account registration and sign-in survive reopening and recover from incorrect credentials", async ({
@@ -1294,6 +1326,62 @@ test("sharing, live collaboration, guest viewing, and revocation work together",
   } finally {
     await Promise.all([owner.close(), editor.close(), guest.close()]);
   }
+});
+test("Profile and My trips share the order of individually sortable trip cards", async ({
+  page,
+  context,
+}) => {
+  await register(context);
+  await saveFixture(context);
+  await saveFixture(context, "Weekend trip");
+  await saveFixture(context, "Summer notes");
+  await page.goto("/account");
+  const list = page.getByRole("list", { name: "Trip list", exact: true });
+  const headings = list.getByRole("heading");
+  await expect(headings).toHaveCount(3);
+  await expect(list.getByText("Your trip", { exact: true })).toHaveCount(0);
+  await expect(list.getByRole("heading", { name: "Lisbon", exact: true })).toBeVisible();
+  const [first, second, third] = await headings.allTextContents();
+
+  const grip = list.getByRole("button", { name: `Reorder ${third}`, exact: true });
+  const cardY = () =>
+    grip.evaluate(
+      (element) =>
+        element.closest("li")!.getBoundingClientRect().top -
+        element.closest("ul")!.getBoundingClientRect().top,
+    );
+  const beforeDrag = await cardY();
+  await grip.press("Space");
+  await expect(grip).toHaveAttribute("aria-pressed", "true");
+  await grip.press("ArrowUp");
+  await expect.poll(cardY).toBeLessThan(beforeDrag);
+  await grip.press("Space");
+  await expect(headings).toHaveText([first, third, second]);
+
+  await page.goto("/trips");
+  await expect(headings).toHaveText([first, third, second]);
+  await list.getByRole("button", { name: `Options for ${third}`, exact: true }).click();
+  await page.getByRole("menuitem", { name: "Move up", exact: true }).click();
+  await expect(headings).toHaveText([third, first, second]);
+  await page.reload();
+  await expect(headings).toHaveText([third, first, second]);
+});
+test("a saved trip shows the day date in navigation without repeating it in the schedule", async ({
+  page,
+  context,
+}) => {
+  await register(context);
+  const plan = await saveFixture(context);
+  await page.goto(`/trips/${plan.id}`);
+  const day = plan.days[2];
+  const shortDate = localDate(day.date, { weekday: "short", month: "short", day: "numeric" });
+  const longDate = localDate(day.date, { weekday: "long", month: "short", day: "numeric" });
+  const tab = page.getByRole("button", { name: `Day 3 ${shortDate}`, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-pressed", "true");
+  const schedule = page.getByRole("region", { name: day.title, exact: true });
+  await expect(schedule.getByRole("heading", { name: day.title, exact: true })).toBeVisible();
+  await expect(schedule.getByText(longDate, { exact: true })).toHaveCount(0);
 });
 test("a lost save response can be retried without duplicating the edit", async ({
   page,
@@ -1532,26 +1620,72 @@ test("reported price ranges show group costs, persist through edits, and allow f
   await expect(first).toContainText("$50.00 · group of 2");
   expect(consoleErrors).toEqual([]);
 });
-test("account changes update the initial avatar and verify the current password", async ({
+test("Profile edits the username and confirms password changes in a dialog", async ({
   page,
   context,
 }) => {
-  await register(context);
+  const profile = await register(context);
   await page.goto("/account");
+  await expect(page.getByRole("heading", { name: "Profile", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Saved trips", level: 2 })).toBeVisible();
+  await expect(page.getByText("No saved trips yet.", { exact: true })).toBeVisible();
+  const settings = page.getByRole("region", { name: "Account settings" });
+  await expect(settings.getByLabel("Username", { exact: true })).toHaveCount(0);
+  await settings
+    .getByRole("button", { name: `Edit username: ${profile.username}`, exact: true })
+    .click();
   const username = `amber_${randomUUID().slice(0, 8)}`;
-  await page.getByLabel("Username", { exact: true }).fill(username);
-  await page.getByRole("button", { name: "Save username", exact: true }).click();
+  const usernameInput = settings.getByLabel("Username", { exact: true });
+  await expect(usernameInput).toBeFocused();
+  await usernameInput.fill("UnsavedName");
+  await usernameInput.press("Escape");
+  const originalEdit = settings.getByRole("button", {
+    name: `Edit username: ${profile.username}`,
+    exact: true,
+  });
+  await expect(originalEdit).toBeFocused();
+  await originalEdit.click();
+  await usernameInput.fill(username);
+  await usernameInput.press("Enter");
   await expect(page.getByLabel(`Account: ${username}`, { exact: true })).toContainText("A");
-  await expect(page.locator('input[type="file"]')).toHaveCount(0);
-  await page.getByLabel("Current password", { exact: true }).fill("wrong-password");
-  await page.getByLabel("New password", { exact: true }).fill("Updated-disposable-12345");
-  await page.getByRole("button", { name: "Change password", exact: true }).click();
   await expect(
-    page.getByRole("alert").filter({ hasText: "current password doesn't match" }),
+    settings.getByRole("button", { name: `Edit username: ${username}`, exact: true }),
+  ).toBeFocused();
+  await expect(page.locator('input[type="file"]')).toHaveCount(0);
+
+  const trigger = settings.getByRole("button", { name: "Change password", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Change password", exact: true });
+  const currentPassword = dialog.getByLabel("Current password", { exact: true });
+  const newPassword = dialog.getByLabel("New password", { exact: true });
+  const confirmPassword = dialog.getByLabel("Confirm password", { exact: true });
+  const confirm = dialog.getByRole("button", { name: "Confirm", exact: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(dialog).toHaveCount(0);
+  await trigger.click();
+  await expect(confirmPassword).toBeVisible();
+  await confirmPassword.fill("Unsaved-confirmation");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await expect(confirmPassword).toHaveValue("");
+
+  await currentPassword.fill("wrong-password");
+  await newPassword.fill("Updated-disposable-12345");
+  await confirmPassword.fill("Different-disposable-12345");
+  await confirm.click();
+  await expect(dialog.getByText("The new passwords don’t match.", { exact: true })).toBeVisible();
+  await expect(confirmPassword).toBeFocused();
+  await confirmPassword.fill("Updated-disposable-12345");
+  await confirm.click();
+  await expect(
+    dialog.getByRole("alert").filter({ hasText: "current password doesn't match" }),
   ).toBeVisible();
-  await page.getByLabel("Current password", { exact: true }).fill("Disposable-test-12345");
-  await page.getByRole("button", { name: "Change password", exact: true }).click();
+  await currentPassword.fill("Disposable-test-12345");
+  await confirm.click();
   await expect(page.getByText("Password changed.", { exact: true })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
 });
 
 test("Google stops keep canonical identity, attribution and reference-only draft recovery", async ({

@@ -2,18 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useForm, useWatch, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import {
-  ArrowRight,
-  Compass,
-  Check,
-  ChevronDown,
-  CalendarDays,
-  Users,
-  Wallet,
-  Coffee,
-  Landmark,
-  Trees,
-} from "lucide-react";
+import { ArrowRight, Compass, Check, ChevronDown, Coffee, Landmark, Trees } from "lucide-react";
 import {
   dateSchema,
   currencies,
@@ -36,6 +25,7 @@ import {
 } from "@/lib/domain/planning";
 import { DestinationSearch } from "./destination-search";
 import { GenerationProgress } from "./generation-progress";
+import { TripDateInput } from "./trip-date-input";
 
 const labels = {
   sightseeing: "Sightseeing",
@@ -79,22 +69,23 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
     formState: { errors, isSubmitting },
   } = useForm<TripInput>({
     resolver: zodResolver(planningInputSchema(today)),
-    defaultValues: { ...defaultTripInput(), destination: "", startDate: "", endDate: "" },
+    defaultValues: {
+      ...defaultTripInput(),
+      currency: "USD",
+      destination: "",
+      startDate: "",
+      endDate: "",
+    },
   });
   const interests = useWatch({ control, name: "interests" });
   const startDate = useWatch({ control, name: "startDate" });
   const endDate = useWatch({ control, name: "endDate" });
   const validStart = dateSchema.safeParse(startDate).success && startDate >= today;
   const lastDate = validStart ? dateAfter(startDate, 13) : undefined;
-  const startField = register("startDate");
-  function changeStart(date: string) {
-    setValue("startDate", date, { shouldDirty: true, shouldValidate: Boolean(errors.startDate) });
-    if (
-      !dateSchema.safeParse(date).success ||
-      date < today ||
-      (endDate && (endDate < date || endDate > dateAfter(date, 13)))
-    )
-      setValue("endDate", "");
+  function syncEndDate(date: string) {
+    if (!endDate || (date && !dateSchema.safeParse(date).success)) return;
+    if (!date || date < today || endDate < date || endDate > dateAfter(date, 13))
+      setValue("endDate", "", { shouldDirty: true, shouldValidate: Boolean(errors.endDate) });
   }
   async function generate(input: TripInput) {
     if (request.current) return;
@@ -174,38 +165,47 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
               />
             </Field>
             <div className="form-grid">
-              <Field id="start-date" label="Start date" error={errors.startDate?.message}>
-                <Input
-                  id="start-date"
-                  type="date"
-                  min={today}
-                  placeholder="MM/DD/YYYY"
-                  aria-invalid={Boolean(errors.startDate)}
-                  aria-describedby={errors.startDate ? "start-date-error" : undefined}
-                  {...startField}
-                  onInput={(event) => changeStart(event.currentTarget.value)}
-                  onChange={(event) => changeStart(event.currentTarget.value)}
-                />
-              </Field>
-              <Field id="end-date" label="End date" error={errors.endDate?.message}>
-                <Input
-                  id="end-date"
-                  type="date"
-                  min={validStart ? startDate : today}
-                  max={lastDate}
-                  disabled={!validStart}
-                  placeholder="MM/DD/YYYY"
-                  aria-invalid={Boolean(errors.endDate)}
-                  aria-describedby={errors.endDate ? "end-date-error" : undefined}
-                  {...register("endDate")}
-                  onInput={(event) =>
-                    setValue("endDate", event.currentTarget.value, {
-                      shouldDirty: true,
-                      shouldValidate: Boolean(errors.endDate),
-                    })
-                  }
-                />
-              </Field>
+              <Controller
+                control={control}
+                name="startDate"
+                render={({ field }) => (
+                  <Field id="start-date" label="Start date" error={errors.startDate?.message}>
+                    <TripDateInput
+                      id="start-date"
+                      label="Start date"
+                      name={field.name}
+                      inputRef={field.ref}
+                      value={field.value}
+                      onBlur={field.onBlur}
+                      minDate={today}
+                      onValueChange={(date) => {
+                        field.onChange(date);
+                        syncEndDate(date);
+                      }}
+                    />
+                  </Field>
+                )}
+              />
+              <Controller
+                control={control}
+                name="endDate"
+                render={({ field }) => (
+                  <Field id="end-date" label="End date" error={errors.endDate?.message}>
+                    <TripDateInput
+                      id="end-date"
+                      label="End date"
+                      name={field.name}
+                      inputRef={field.ref}
+                      value={field.value}
+                      onBlur={field.onBlur}
+                      onValueChange={field.onChange}
+                      minDate={validStart ? startDate : today}
+                      maxDate={lastDate}
+                      disabled={!validStart}
+                    />
+                  </Field>
+                )}
+              />
             </div>
             <div className="form-grid budget-fields">
               <Field id="travelers" label="Travelers" error={errors.travelers?.message}>
@@ -425,26 +425,7 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
             <span className="map-place place-three">Time outdoors</span>
           </div>
           <div className="sample-copy">
-            <h2>
-              Your trip,
-              <br />
-              one day at a time
-            </h2>
-            <p>Start with a day-by-day plan. Make it yours, one stop at a time.</p>
-            <div className="sample-features">
-              <span>
-                <CalendarDays size={17} />
-                Day-by-day schedules
-              </span>
-              <span>
-                <Users size={17} />
-                Shared trip editing
-              </span>
-              <span>
-                <Wallet size={17} />
-                Group budget estimates
-              </span>
-            </div>
+            <p>Coffee, a museum, then a walk. Swap the order if you feel like it.</p>
             {session.mode === "demo" ? (
               <Button
                 variant="secondary"

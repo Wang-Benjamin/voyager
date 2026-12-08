@@ -1,11 +1,12 @@
 "use client";
-import { useState } from "react";
-import { UserRound, Check } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
+import { KeyRound, Pencil, UserRound } from "lucide-react";
 import { initial, usernameSchema } from "@/lib/domain/schema";
 import { api, readableError } from "@/lib/client/api";
 import { useSession, useNotify } from "./providers";
-import { Input, Field, Button, PasswordInput, ErrorNotice, Spinner, EmptyState } from "./ui";
+import { Input, Button, Spinner, EmptyState } from "./ui";
 import { AuthDialog } from "./auth-dialog";
+import { ChangePasswordDialog } from "./change-password-dialog";
 import { TripsList } from "./trips-list";
 
 export function Account() {
@@ -14,15 +15,35 @@ export function Account() {
   const [username, setUsername] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [passwordBusy, setPasswordBusy] = useState(false);
-  const [passwordError, setPasswordError] = useState("");
-  const [current, setCurrent] = useState("");
-  const [next, setNext] = useState("");
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
+  const restoreEditFocus = useRef(false);
+  const focusEditButton = useCallback((button: HTMLButtonElement | null) => {
+    if (button && restoreEditFocus.current) {
+      restoreEditFocus.current = false;
+      button.focus();
+    }
+  }, []);
+  const focusUsernameInput = useCallback((input: HTMLInputElement | null) => {
+    input?.focus();
+    input?.select();
+  }, []);
+
+  function closeUsernameEditor() {
+    restoreEditFocus.current = true;
+    setUsername(null);
+    setError("");
+  }
+
   async function saveProfile() {
-    const parsed = usernameSchema.safeParse(username ?? session.profile!.username);
+    if (busy || username === null || !session.profile) return;
+    const parsed = usernameSchema.safeParse(username);
     if (!parsed.success) {
       setError(parsed.error.issues[0].message);
+      return;
+    }
+    if (parsed.data === session.profile.username) {
+      closeUsernameEditor();
       return;
     }
     setBusy(true);
@@ -30,47 +51,12 @@ export function Account() {
     try {
       await api("profile", { method: "PATCH", body: { username: parsed.data } });
       await session.refresh();
-      setUsername(null);
+      closeUsernameEditor();
       notify("Username updated.");
     } catch (error) {
       setError(readableError(error));
     } finally {
       setBusy(false);
-    }
-  }
-  async function password() {
-    if (next.length < 8 || next.length > 128 || !current) {
-      setPasswordError("Enter your current password and a new password with 8–128 characters.");
-      return;
-    }
-    setPasswordBusy(true);
-    setPasswordError("");
-    try {
-      if (session.mode === "demo")
-        await api("profile/password", {
-          method: "PATCH",
-          body: { currentPassword: current, newPassword: next },
-        });
-      else {
-        const [{ firebaseAuth }, auth] = await Promise.all([
-          import("@/lib/client/firebase"),
-          import("firebase/auth"),
-        ]);
-        const user = firebaseAuth().currentUser;
-        if (!user?.email) throw new Error("Sign in again to change your password.");
-        await auth.reauthenticateWithCredential(
-          user,
-          auth.EmailAuthProvider.credential(user.email, current),
-        );
-        await auth.updatePassword(user, next);
-      }
-      setCurrent("");
-      setNext("");
-      notify("Password changed.");
-    } catch (error) {
-      setPasswordError(readableError(error));
-    } finally {
-      setPasswordBusy(false);
     }
   }
   if (session.loading)
@@ -84,92 +70,90 @@ export function Account() {
       <div className="page">
         <EmptyState
           icon={<UserRound size={30} />}
-          title="A home for your travel plans"
+          title="Sign in to see your profile"
           action={<Button onClick={() => setAuthOpen(true)}>Sign in</Button>}
-        >
-          Sign in to manage your account and saved trips.
-        </EmptyState>
+        />
         {authOpen ? <AuthDialog onClose={() => setAuthOpen(false)} /> : null}
       </div>
     );
+  const profile = session.profile;
   return (
     <div className="page account-page">
       <div className="page-heading">
-        <h1>Your account</h1>
-        <p>A few details, all in one place.</p>
+        <h1>Profile</h1>
       </div>
-      <div className="account-grid">
-        <section className="account-panel">
-          <div className="profile-heading">
-            <span className="avatar avatar-large">{initial(session.profile.username)}</span>
-            <div>
-              <h2>{session.profile.username}</h2>
-              <p>{session.profile.email}</p>
-            </div>
-          </div>
-          {error ? <ErrorNotice message={error} /> : null}
-          <form
-            noValidate
-            className="stack"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void saveProfile();
-            }}
-          >
-            <Field id="profile-username" label="Username">
-              <Input
-                id="profile-username"
-                value={username ?? session.profile.username}
-                onChange={(event) => setUsername(event.target.value)}
-                autoComplete="username"
-                maxLength={24}
-              />
-            </Field>
+      <section className="account-panel" aria-label="Account settings">
+        <span className="avatar avatar-large" aria-hidden="true">
+          {initial(profile.username)}
+        </span>
+        <div className="account-profile-controls">
+          {username === null ? (
             <Button
+              ref={focusEditButton}
+              className="account-username-button"
               variant="secondary"
-              type="submit"
-              busy={busy}
-              disabled={username === null || username === session.profile.username}
+              aria-label={`Edit username: ${profile.username}`}
+              onClick={() => setUsername(profile.username)}
             >
-              <Check size={16} />
-              Save username
+              <span>{profile.username}</span>
+              <Pencil size={17} aria-hidden="true" />
             </Button>
-          </form>
-        </section>
-        <section className="account-panel">
-          <h2>Change password</h2>
-          <p className="muted">Confirm your current password to keep your account secure.</p>
-          {passwordError ? <ErrorNotice message={passwordError} /> : null}
-          <form
-            noValidate
-            className="stack"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void password();
-            }}
+          ) : (
+            <form
+              className="account-username-editor"
+              noValidate
+              aria-busy={busy || undefined}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveProfile();
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !busy) {
+                  event.preventDefault();
+                  closeUsernameEditor();
+                }
+              }}
+            >
+              <Input
+                className="account-username-input"
+                ref={focusUsernameInput}
+                aria-label="Username"
+                aria-invalid={Boolean(error)}
+                aria-describedby={
+                  error ? "username-edit-help username-edit-error" : "username-edit-help"
+                }
+                value={username}
+                onChange={(event) => {
+                  setUsername(event.target.value);
+                  setError("");
+                }}
+                autoComplete="username"
+                enterKeyHint="done"
+                maxLength={24}
+                readOnly={busy}
+              />
+              <span id="username-edit-help" className="sr-only">
+                Press Enter to save or Escape to cancel.
+              </span>
+              {error ? (
+                <p id="username-edit-error" className="field-error" role="alert">
+                  {error}
+                </p>
+              ) : null}
+            </form>
+          )}
+          <Button
+            variant="secondary"
+            aria-haspopup="dialog"
+            onClick={() => setPasswordOpen(true)}
+            disabled={busy}
           >
-            <Field id="current-password" label="Current password">
-              <PasswordInput
-                id="current-password"
-                autoComplete="current-password"
-                value={current}
-                onChange={(event) => setCurrent(event.target.value)}
-              />
-            </Field>
-            <Field id="new-password" label="New password" hint="At least 8 characters.">
-              <PasswordInput
-                id="new-password"
-                autoComplete="new-password"
-                value={next}
-                onChange={(event) => setNext(event.target.value)}
-              />
-            </Field>
-            <Button variant="secondary" type="submit" busy={passwordBusy}>
-              Change password
-            </Button>
-          </form>
-        </section>
-      </div>
+            <KeyRound size={17} aria-hidden="true" />
+            Change password
+          </Button>
+        </div>
+      </section>
+      {passwordOpen ? <ChangePasswordDialog onClose={() => setPasswordOpen(false)} /> : null}
       <TripsList compact />
     </div>
   );

@@ -79,7 +79,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <Dropdown.Item asChild>
                       <Link className="dropdown-item" href="/account">
                         <UserRound size={16} />
-                        Your account
+                        Profile
                       </Link>
                     </Dropdown.Item>
                     <Dropdown.Separator className="dropdown-separator" />
