@@ -324,7 +324,8 @@ describe("single-stop alternative picker", () => {
     );
     const radio = screen.getByRole("radio", { name: option.name }) as HTMLInputElement;
     const card = radio.closest("li")!;
-    expect(within(card).getByText("Google Maps", { exact: true })).toBeTruthy();
+    expect(within(card).queryByText("Google Maps", { exact: true })).toBeNull();
+    expect(card.querySelector(".place-photo-brand")).toBeNull();
     expect(radio.checked).toBe(false);
     fireEvent.click(image);
     expect(radio.checked).toBe(false);

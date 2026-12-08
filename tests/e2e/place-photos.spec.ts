@@ -2,24 +2,9 @@ import { test, expect } from "@playwright/test";
 import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
 import type { Locator } from "@playwright/test";
 
-async function expectCornerBrand(frame: Locator) {
-  const brand = frame.locator(".place-photo-brand");
-  await expect(brand).toHaveText("Google Maps");
-  await expect(brand).toBeVisible();
-  const offsets = await frame.evaluate((node) => {
-    const imageBox = node.getBoundingClientRect();
-    const brandBox = node.querySelector(".place-photo-brand")!.getBoundingClientRect();
-    return {
-      left: brandBox.left - imageBox.left,
-      bottom: imageBox.bottom - brandBox.bottom,
-      right: imageBox.right - brandBox.right,
-    };
-  });
-  expect(offsets.left).toBeGreaterThanOrEqual(4);
-  expect(offsets.left).toBeLessThanOrEqual(8);
-  expect(offsets.bottom).toBeGreaterThanOrEqual(4);
-  expect(offsets.bottom).toBeLessThanOrEqual(8);
-  expect(offsets.right).toBeGreaterThanOrEqual(0);
+async function expectNoPhotoBadge(surface: Locator) {
+  await expect(surface.locator(".place-photo-brand")).toHaveCount(0);
+  await expect(surface.getByText("Google Maps", { exact: true })).toHaveCount(0);
 }
 
 async function expectDetailPreview(dialog: Locator) {
@@ -33,7 +18,7 @@ async function expectDetailPreview(dialog: Locator) {
   expect(
     Math.abs(frameBox!.height - Math.min((frameBox!.width * 9) / 16, 240)),
   ).toBeLessThanOrEqual(1);
-  await expectCornerBrand(frame);
+  await expectNoPhotoBadge(dialog.locator(".place-photo-preview"));
 }
 
 test("itinerary photos share their cover with details and fit desktop and phone screens", async ({
@@ -63,6 +48,7 @@ test("itinerary photos share their cover with details and fit desktop and phone 
           width: 1200,
           height: 800,
           authors: [{ name: "Sample photographer", url: "https://maps.google.com/contrib/test" }],
+          mapsUrl: "https://maps.google.com/maps?cid=test",
         },
       },
     });
@@ -84,10 +70,7 @@ test("itinerary photos share their cover with details and fit desktop and phone 
     `https://lh3.googleusercontent.com/${first.googlePlaceId}`,
   );
   await expect(thumbnail).toHaveJSProperty("naturalWidth", 1200);
-  await expectCornerBrand(page.locator(".place-photo-thumbnail .place-photo-frame").first());
-  await expect(
-    page.locator(".place-photo-thumbnail").first().getByText("Google Maps"),
-  ).toBeVisible();
+  await expectNoPhotoBadge(page.locator(".place-photo-thumbnail").first());
   await expect(
     page
       .locator(".place-photo-thumbnail")
@@ -108,11 +91,16 @@ test("itinerary photos share their cover with details and fit desktop and phone 
   await openPhoto.click();
   const expanded = page.getByRole("dialog", { name: `Photo of ${first.name}` });
   await expect(expanded.getByRole("link", { name: "Sample photographer" })).toBeVisible();
+  await expect(expanded.getByRole("link", { name: "Sample photographer" })).toHaveAttribute(
+    "href",
+    "https://maps.google.com/contrib/test",
+  );
   await expect(expanded.getByRole("img", { name: first.name, exact: true })).toBeVisible();
-  await expectCornerBrand(expanded.locator(".place-photo-full-frame"));
-  await expect(
-    expanded.locator("figcaption").getByText("Google Maps", { exact: true }),
-  ).toHaveCount(0);
+  await expectNoPhotoBadge(expanded);
+  await expect(expanded.getByRole("link", { name: "View photo on Google Maps" })).toHaveAttribute(
+    "href",
+    "https://maps.google.com/maps?cid=test",
+  );
   expect(calls.filter((id) => id === first.googlePlaceId)).toHaveLength(1);
   await page.keyboard.press("Escape");
   await expect(expanded).toHaveCount(0);

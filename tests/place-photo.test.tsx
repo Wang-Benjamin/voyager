@@ -30,6 +30,7 @@ function photoFor(placeId = "museum"): PlacePhotoResult {
       width: 1200,
       height: 800,
       authors: [{ name: "Photo contributor", url: "https://maps.google.com/maps/contrib/123" }],
+      mapsUrl: "https://maps.google.com/maps?cid=123",
     },
   };
 }
@@ -80,7 +81,7 @@ afterEach(() => {
 
 describe("place photo presentation", () => {
   it.each(["thumbnail", "preview"] as const)(
-    "puts %s branding inside the image and shows author credit only when enlarged",
+    "omits %s photo badges and keeps author and source links in the enlarged viewer",
     async (variant) => {
       render(
         <PlacePhotosProvider>
@@ -96,24 +97,26 @@ describe("place photo presentation", () => {
       const image = await screen.findByRole("img", { name: "City Museum" });
       expect(image.getAttribute("src")).toBe(photoFor().photo!.url);
       expect(image.getAttribute("srcset")).toBeNull();
-      expect(screen.getByText("Google Maps").getAttribute("translate")).toBe("no");
-      expect(screen.getByText("Google Maps").closest(".place-photo-open")).toBe(
-        image.closest("button"),
-      );
+      expect(screen.queryByText("Google Maps", { exact: true })).toBeNull();
+      expect(image.closest("figure")?.querySelector(".place-photo-brand")).toBeNull();
       expect(image.closest("figure")?.querySelector("figcaption")).toBeNull();
       expect(screen.queryByRole("link", { name: "Photo contributor" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "View photo on Google Maps" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "View photo of City Museum" }));
       const expanded = screen.getByRole("dialog", { name: "Photo of City Museum" });
-      expect(
-        within(expanded).getByText("Google Maps").closest(".place-photo-full-frame"),
-      ).toBeTruthy();
-      expect(expanded.querySelector("figcaption")?.textContent).not.toContain("Google Maps");
+      expect(expanded.querySelector(".place-photo-brand")).toBeNull();
+      expect(within(expanded).queryByText("Google Maps", { exact: true })).toBeNull();
       expect(within(expanded).getByRole("img", { name: "City Museum" }).getAttribute("src")).toBe(
         photoFor().photo!.url,
       );
       expect(
         within(expanded).getByRole("link", { name: "Photo contributor" }).getAttribute("href"),
       ).toBe("https://maps.google.com/maps/contrib/123");
+      expect(
+        within(expanded)
+          .getByRole("link", { name: "View photo on Google Maps" })
+          .getAttribute("href"),
+      ).toBe(photoFor().photo!.mapsUrl);
       expect(mocks.api).toHaveBeenCalledOnce();
       expect(mocks.api).toHaveBeenCalledWith(
         "places/photo",
