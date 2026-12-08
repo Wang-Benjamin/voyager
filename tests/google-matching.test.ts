@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { googleDetails } from "@/lib/server/google";
+import { googleDetails, googleOfficialWebsite } from "@/lib/server/google";
 import { consumeQuota } from "@/lib/server/quotas";
 import { defaultTripInput, makeDemoTrip } from "@/lib/domain/demo";
 
@@ -26,6 +26,25 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe("Google listing identity and graceful unavailability", () => {
+  it("looks up only the official website and rejects websites for a different place", async () => {
+    request
+      .mockResolvedValueOnce(
+        Response.json({ id: "museum", websiteUri: "https://museum.example/visit" }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ id: "other_museum", websiteUri: "https://other.example/visit" }),
+      );
+    const { signal } = new AbortController();
+    await expect(googleOfficialWebsite("museum", signal)).resolves.toBe(
+      "https://museum.example/visit",
+    );
+    await expect(googleOfficialWebsite("museum", signal)).resolves.toBeNull();
+    expect(String(request.mock.calls[0][0])).toBe("https://places.googleapis.com/v1/places/museum");
+    expect(new Headers(request.mock.calls[0][1]?.headers).get("X-Goog-FieldMask")).toBe(
+      "id,websiteUri",
+    );
+    expect(consumeQuota).toHaveBeenCalledWith("google_details", 700, "month");
+  });
   it("keeps a nearby differently named venue unmatched and offers a search without borrowing its ratings", async () => {
     request.mockResolvedValue(
       Response.json({

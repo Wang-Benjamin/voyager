@@ -40,6 +40,8 @@ import { planningInputSchema, todayInZone } from "@/lib/domain/planning";
 import { suggestCities } from "@/lib/server/cities";
 import { generationResponse } from "@/lib/server/generation-response";
 import { refreshGooglePlaces } from "@/lib/server/place-refresh";
+import { googlePhotoPlaceIdSchema } from "@/lib/domain/place-photo";
+import { googlePhoto } from "@/lib/server/google-photos";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -288,7 +290,12 @@ async function dispatch(
     await consumeQuota(`save_${user.uid}`, 20, "minute");
     return Response.json(
       {
-        plan: await refreshGooglePlaces(await createPlan(input.itinerary, user, input.mutationId)),
+        plan: await refreshGooglePlaces(
+          await createPlan(input.itinerary, user, input.mutationId, {
+            signal: request.signal,
+            requestId,
+          }),
+        ),
       },
       { status: 201 },
     );
@@ -309,7 +316,17 @@ async function dispatch(
         .parse(await body(request));
       return Response.json({
         plan: await refreshGooglePlaces(
-          await updatePlan(planId, input.itinerary, user, input.expectedRevision, input.mutationId),
+          await updatePlan(
+            planId,
+            input.itinerary,
+            user,
+            input.expectedRevision,
+            input.mutationId,
+            {
+              signal: request.signal,
+              requestId,
+            },
+          ),
         ),
       });
     }
@@ -422,6 +439,18 @@ async function dispatch(
     await consumeQuota(`refresh_${user.uid}`, 10, "minute");
     return Response.json({ itinerary: await refreshGooglePlaces(input.itinerary) });
   }
+  if (route === "places/photo" && method === "POST") {
+    const input = z
+      .object({ placeId: googlePhotoPlaceIdSchema })
+      .strict()
+      .parse(await body(request));
+    await consumeQuota(
+      `photo_${user.uid}`,
+      limit("GOOGLE_PLACES_PHOTO_MINUTE_LIMIT", 40),
+      "minute",
+    );
+    return Response.json(await googlePhoto(input.placeId, request.signal));
+  }
   if (route === "places/details" && method === "POST") {
     const input = z
       .object({ activity: activitySchema, reviews: z.boolean() })
@@ -453,7 +482,7 @@ async function dispatch(
       .strict()
       .parse(await body(request));
     await consumeQuota(`route_${user.uid}`, 20, "minute");
-    return Response.json(await googleRoute(input.activities, input.mode));
+    return Response.json(await googleRoute(input.activities, input.mode, true, request.signal));
   }
   if (route === "maps/authorize" && method === "POST") {
     if (!isDemo())

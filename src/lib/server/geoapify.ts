@@ -21,6 +21,7 @@ type Feature = {
     lon?: number;
     categories?: string[];
     timezone?: { name?: string };
+    website?: string;
     datasource?: { raw?: Record<string, unknown> };
   };
   geometry?: { coordinates: number[] };
@@ -31,6 +32,7 @@ export type PlaceCollection = {
   timezone: string;
   center: Location;
   cacheStatus?: "hit" | "miss" | "shared";
+  officialWebsites?: ReadonlyMap<string, string | null>;
 };
 const categories: Record<Activity["category"], string> = {
   sightseeing: "tourism.attraction",
@@ -166,6 +168,7 @@ export async function retrievePlaces(
       ),
     );
     const unique = new Map<string, PlaceCandidate>();
+    const officialWebsites = new Map<string, string>();
     for (let index = 0; index < responses.length; index++) {
       const response = responses[index];
       if (response.status !== "fulfilled") continue;
@@ -179,6 +182,11 @@ export async function retrievePlaces(
         )
           continue;
         const raw = props.datasource?.raw;
+        const website = [props.website, raw?.website, raw?.["contact:website"]].find(
+          (value): value is string =>
+            typeof value === "string" && value.length <= 2048 && /^https:\/\//i.test(value.trim()),
+        );
+        if (website) officialWebsites.set(props.place_id, website.trim());
         const openingHours =
           typeof raw?.opening_hours === "string" ? raw.opening_hours.slice(0, 500) : null;
         unique.set(props.place_id, {
@@ -213,6 +221,7 @@ export async function retrievePlaces(
       candidates: [...unique.values()].slice(0, 50),
       timezone: city.timezone.name,
       center,
+      officialWebsites,
     };
     return collection;
   })();

@@ -43,7 +43,7 @@ function google() {
       return Response.json({ status: "OK", timeZoneId: "America/New_York" });
     return Response.json({
       places: [
-        fact("temple", "Temple Court"),
+        { ...fact("temple", "Temple Court"), websiteUri: "https://venue.example/visit" },
         fact("museum"),
         fact("park"),
         { ...fact("closed"), businessStatus: "CLOSED_PERMANENTLY" },
@@ -105,6 +105,15 @@ describe("Google source identity", () => {
     expect(b.cacheStatus).toBe("shared");
     expect(a.timezone).toBe("America/New_York");
     expect(a.candidates).toHaveLength(3);
+    expect(a.officialWebsites?.get("temple")).toBe("https://venue.example/visit");
+    expect(a.officialWebsites?.get("museum")).toBeNull();
+    expect(a.candidates[0]).not.toHaveProperty("websiteUri");
+    const searches = request.mock.calls.filter(([url]) =>
+      String(url).includes("places:searchText"),
+    );
+    expect(searches.length).toBeGreaterThan(0);
+    for (const [, init] of searches)
+      expect(new Headers(init?.headers).get("X-Goog-FieldMask")).toContain("places.websiteUri");
     expect(a.candidates[0]).toMatchObject({
       name: "Temple Court",
       id: "temple",
@@ -132,6 +141,7 @@ describe("Google source identity", () => {
     const mask = new Headers(request.mock.calls[0][1]!.headers).get("X-Goog-FieldMask");
     expect(mask).toContain("places.regularOpeningHours.periods");
     expect(mask).toContain("places.priceRange");
+    expect(mask).not.toContain("places.websiteUri");
     expect(mask).not.toContain("reviews");
   });
   it("does not fall back on configuration errors or no matches", async () => {
@@ -169,12 +179,27 @@ describe("Google source identity", () => {
         });
       return Response.json({
         features: ["one", "two", "three"].map((name) => ({
-          properties: { name, place_id: name, lat: 40.7, lon: -74 },
+          properties: {
+            name,
+            place_id: name,
+            lat: 40.7,
+            lon: -74,
+            ...(name === "one" && { website: "https://venue.example/visit" }),
+            ...(name === "two" && {
+              datasource: { raw: { "contact:website": "https://dining.example/menu" } },
+            }),
+          },
         })),
       });
     });
     const result = await retrievePlaces(defaultTripInput());
     expect(result.candidates.every((place) => place.source.provider === "geoapify")).toBe(true);
     expect(result.candidates.every((place) => !place.googlePlaceId)).toBe(true);
+    expect(result.officialWebsites).toEqual(
+      new Map([
+        ["one", "https://venue.example/visit"],
+        ["two", "https://dining.example/menu"],
+      ]),
+    );
   });
 });

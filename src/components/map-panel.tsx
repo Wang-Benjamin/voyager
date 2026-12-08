@@ -2,11 +2,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { MapPin, Plus, Minus, LocateFixed, Footprints, Clock3 } from "lucide-react";
-import { type Activity, type RouteResult, type TripInput } from "@/lib/domain/schema";
+import {
+  transportModes,
+  type Activity,
+  type RouteResult,
+  type TripInput,
+} from "@/lib/domain/schema";
 import { durationLabel } from "@/lib/domain/itinerary";
-import { api, readableError } from "@/lib/client/api";
+import { readableError } from "@/lib/client/api";
 import { useSession } from "./providers";
 import { AppSelect, Spinner } from "./ui";
+import { commuteSignature, type CommuteEstimate, type TransportMode } from "@/lib/domain/commute";
+import { calculateCommuteRoute } from "@/lib/client/commute-routes";
+import type { RouteState } from "@/lib/client/route-state";
+
+const loadingRouteState: RouteState = { status: "loading" };
+const localRouteState: RouteState = { status: "local" };
+const readyRouteState: RouteState = { status: "ready" };
+type RouteOutcome = { result: RouteResult | null; state: RouteState };
+
+function validLocation(location: Activity["location"]) {
+  return Boolean(
+    location &&
+    Number.isFinite(location.lat) &&
+    Number.isFinite(location.lng) &&
+    Math.abs(location.lat) <= 90 &&
+    Math.abs(location.lng) <= 180,
+  );
+}
 
 const ConnectedMap = dynamic(
   () => import("./connected-map").then((module) => module.ConnectedMap),
@@ -88,7 +111,7 @@ function PreviewMap({
           />
           <path d="M-10 30L110 55M25 -5L70 110" stroke="#F3DEB6" strokeWidth="0.8" fill="none" />
           <path d="M72 15Q85 5 90 20T88 38L75 35Z" fill="#D4E5CF" />
-          {points.length > 1 && route?.status === "illustrative" ? (
+          {points.length > 1 && route?.status === "illustrative" && route.path.length > 1 ? (
             <polyline
               points={points.map((point) => `${point.x},${point.y}`).join(" ")}
               stroke="#137D87"
@@ -145,73 +168,165 @@ function PreviewMap({
 export function MapPanel({
   activities,
   initialMode,
+  commutes,
+  editable,
+  busy,
+  onTransportChange,
   selectedId,
   onSelect,
   onRoute,
 }: {
   activities: Activity[];
   initialMode: TripInput["transport"];
+  commutes: CommuteEstimate[];
+  editable: boolean;
+  busy: boolean;
+  onTransportChange: (mode: TransportMode) => void;
   selectedId: string | null;
   onSelect: (activity: Activity) => void;
-  onRoute: (route: RouteResult | null) => void;
+  onRoute: (route: RouteResult | null, signature: string, state?: RouteState) => void;
 }) {
   const session = useSession();
-  const [mode, setMode] = useState(initialMode);
-  const [route, setRoute] = useState<RouteResult | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const mode = commutes.every((leg) => leg.mode === commutes[0]?.mode)
+    ? (commutes[0]?.mode ?? initialMode)
+    : "mixed";
+  const [road, setRoad] = useState<(RouteOutcome & { signature: string }) | null>(null);
   const [retry, setRetry] = useState(0);
-  const displayedRoutes = useRef(new Map<string, RouteResult>());
-  const signature = JSON.stringify({
-    activities: activities.map((activity) => ({ id: activity.id, location: activity.location })),
-    mode,
+  const displayedRoutes = useRef(new Map<string, RouteOutcome>());
+  const signature = commuteSignature(
+    activities,
+    commutes.map((leg) => leg.mode),
+  );
+  const connected = session.mode === "connected";
+  const sessionReady = session.loading !== true;
+  const complete =
+    commutes.length === Math.max(0, activities.length - 1) &&
+    commutes.every(
+      (leg, index) =>
+        leg.fromId === activities[index]?.id &&
+        leg.toId === activities[index + 1]?.id &&
+        transportModes.includes(leg.mode) &&
+        leg.minutes !== null &&
+        leg.meters !== null &&
+        Number.isFinite(leg.minutes) &&
+        Number.isFinite(leg.meters) &&
+        leg.minutes >= 0 &&
+        leg.meters >= 0,
+    );
+  const queryable =
+    activities.length >= 2 &&
+    complete &&
+    activities.every((activity) => validLocation(activity.location));
+  const unavailableMessage =
+    activities.length < 2
+      ? "Add another stop to calculate travel."
+      : "Travel times unavailable without verified coordinates for every transfer.";
+  const unavailableState = useMemo<RouteState>(
+    () => ({ status: "unavailable", message: unavailableMessage }),
+    [unavailableMessage],
+  );
+  const inputs = useRef({ activities, commutes, signature, connected, sessionReady, queryable });
+  inputs.current = { activities, commutes, signature, connected, sessionReady, queryable };
+  const routeCallback = useRef(onRoute);
+  routeCallback.current = onRoute;
+  // Compare actual geometry and metrics, so a parent's equivalent array copies
+  // cannot cause the route notification to feed another parent state update.
+  const localRouteData = JSON.stringify({
+    path:
+      activities.length > 1 && activities.every((activity) => validLocation(activity.location))
+        ? activities.map((activity) => activity.location!)
+        : [],
+    legs: commutes.flatMap((leg) =>
+      leg.minutes !== null &&
+      leg.meters !== null &&
+      Number.isFinite(leg.minutes) &&
+      Number.isFinite(leg.meters)
+        ? [{ fromId: leg.fromId, toId: leg.toId, minutes: leg.minutes, meters: leg.meters }]
+        : [],
+    ),
   });
+  const localRoute = useMemo<RouteResult>(
+    () => ({
+      ...(JSON.parse(localRouteData) as Pick<RouteResult, "path" | "legs">),
+      status: "illustrative",
+      message: "Illustrative route · travel times are rough estimates",
+    }),
+    [localRouteData],
+  );
+  const currentRoad = road?.signature === signature ? road : null;
+  const route = connected
+    ? sessionReady && queryable
+      ? (currentRoad?.result ?? null)
+      : null
+    : localRoute;
+  const routeState = !connected
+    ? localRouteState
+    : !sessionReady
+      ? loadingRouteState
+      : !queryable
+        ? unavailableState
+        : (currentRoad?.state ?? loadingRouteState);
+
   useEffect(() => {
-    const displayed = displayedRoutes.current.get(signature);
-    if (displayed) {
-      setRoute(displayed);
-      onRoute(displayed);
-      setError("");
-      setLoading(false);
+    if (!connected || !sessionReady || !queryable) return;
+    const cached = displayedRoutes.current.get(signature);
+    if (cached) {
+      displayedRoutes.current.delete(signature);
+      displayedRoutes.current.set(signature, cached);
+      setRoad({ signature, ...cached });
       return;
     }
-    const controller = new AbortController();
     let active = true;
-    setRoute(null);
-    setError("");
-    setLoading(true);
-    onRoute(null);
+    const controller = new AbortController();
+    const current = () =>
+      active &&
+      !controller.signal.aborted &&
+      inputs.current.connected &&
+      inputs.current.sessionReady &&
+      inputs.current.queryable &&
+      inputs.current.signature === signature;
+    const remember = (outcome: RouteOutcome) => {
+      if (!current()) return;
+      if (displayedRoutes.current.size >= 20)
+        displayedRoutes.current.delete(displayedRoutes.current.keys().next().value!);
+      displayedRoutes.current.set(signature, outcome);
+      setRoad({ signature, ...outcome });
+    };
     const timer = setTimeout(() => {
-      void api<RouteResult>("routes", {
-        method: "POST",
-        body: JSON.parse(signature),
-        signal: controller.signal,
-        timeout: 45000,
-      })
-        .then((value) => {
-          if (active) {
-            if (value.status !== "unavailable") {
-              if (displayedRoutes.current.size >= 20)
-                displayedRoutes.current.delete(displayedRoutes.current.keys().next().value!);
-              displayedRoutes.current.set(signature, value);
-            }
-            setRoute(value);
-            onRoute(value);
-          }
-        })
-        .catch((error) => {
-          if (active) setError(readableError(error));
-        })
-        .finally(() => {
-          if (active) setLoading(false);
-        });
+      if (!current()) return;
+      const snapshot = inputs.current;
+      void (async () => {
+        try {
+          const result = await calculateCommuteRoute(
+            snapshot.activities,
+            snapshot.commutes,
+            controller.signal,
+          );
+          if (result.status !== "live")
+            throw new Error(
+              "Google travel times are unavailable for this route. Please try again.",
+            );
+          remember({ result, state: readyRouteState });
+        } catch (error) {
+          remember({ result: null, state: { status: "error", message: readableError(error) } });
+        }
+      })();
     }, 250);
     return () => {
       active = false;
       clearTimeout(timer);
       controller.abort();
     };
-  }, [signature, retry, onRoute]);
+  }, [connected, sessionReady, queryable, signature, retry]);
+  useEffect(() => {
+    routeCallback.current(route, signature, routeState);
+  }, [route, signature, routeState]);
+
+  function retryRoadRoute() {
+    displayedRoutes.current.delete(signature);
+    setRoad(null);
+    setRetry((previous) => previous + 1);
+  }
   return (
     <aside className="map-panel">
       <header className="map-heading">
@@ -221,9 +336,13 @@ export function MapPanel({
         </span>
         <AppSelect
           value={mode}
-          onChange={(value) => setMode(value as TripInput["transport"])}
+          onChange={(value) => {
+            if (value !== "mixed") onTransportChange(value as TransportMode);
+          }}
           label="Map travel mode"
+          disabled={!editable || busy || !commutes.length}
           options={[
+            ...(mode === "mixed" ? [{ value: "mixed", label: "Mixed transport" }] : []),
             { value: "walk", label: "Walk" },
             { value: "transit", label: "Transit" },
             { value: "drive", label: "Drive" },
@@ -231,6 +350,10 @@ export function MapPanel({
           ]}
         />
       </header>
+      <p className="map-footnote">
+        The selector applies to all transfers today. You can also choose each transfer separately;
+        changing transport recalculates following visit times.
+      </p>
       {session.mode === "connected" ? (
         <ConnectedMap
           activities={activities}
@@ -247,19 +370,15 @@ export function MapPanel({
         />
       )}
       <div className="route-summary">
-        {loading ? (
+        {routeState.status === "loading" ? (
           <span>
             <Spinner label="Calculating route" />
             Finding your route…
           </span>
-        ) : error ? (
+        ) : routeState.status === "error" ? (
           <span className="route-error">
-            {error}
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => setRetry((value) => value + 1)}
-            >
+            {routeState.message}
+            <button type="button" className="text-button" onClick={retryRoadRoute}>
               Retry route
             </button>
           </span>
@@ -268,25 +387,35 @@ export function MapPanel({
             <span>
               <Footprints size={16} />
               {(route.legs.reduce((sum, leg) => sum + leg.meters, 0) / 1000).toFixed(1)} km
+              {!complete ? " known" : ""}
             </span>
             <span>
               <Clock3 size={16} />
               {durationLabel(route.legs.reduce((sum, leg) => sum + leg.minutes, 0))} travel
+              {!complete ? " known" : ""}
             </span>
           </>
         ) : (
-          <span>{route?.message ?? "Your stops will appear here."}</span>
+          <span>{routeState.message ?? unavailableMessage}</span>
         )}
       </div>
-      {route?.message && route.legs.length ? <p className="map-footnote">{route.message}</p> : null}
-      {session.mode === "connected" ? (
+      {route?.status === "illustrative" && route.legs.length ? (
+        <p className="map-footnote">{route.message}</p>
+      ) : null}
+      {commutes.length ? (
         <p className="map-footnote">
-          {activities.some((activity) =>
-            activity.sources.some((source) => source.provider === "geoapify"),
-          )
-            ? "Place data: Geoapify / OpenStreetMap (Google temporarily unavailable). Routes: Google Maps."
-            : "Places and routes: Google Maps."}
+          Travel totals exclude the extra 5-minute buffer per transfer.
+          {!complete ? " Some transfers have no estimate." : ""}
         </p>
+      ) : null}
+      {session.mode === "connected" ? (
+        <div className="road-route-actions">
+          <p className="map-footnote">
+            {route?.status === "live"
+              ? "Google route estimate. Driving excludes live traffic; transit is not matched to your planned departure time."
+              : "Google routes update automatically when stops or transport change. Driving excludes live traffic; transit is not matched to your planned departure time."}
+          </p>
+        </div>
       ) : null}
     </aside>
   );

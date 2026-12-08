@@ -5,6 +5,7 @@ import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
 import { clock, localDate, minutes, toItinerary } from "../../src/lib/domain/itinerary";
 import { dateAfter, localToday } from "../../src/lib/domain/planning";
 import { type Itinerary, type Plan } from "../../src/lib/domain/schema";
+import { moveActivity } from "./move-activity";
 
 const test = base.extend({
   extraHTTPHeaders: async ({ extraHTTPHeaders }, provideHeaders) => {
@@ -16,8 +17,11 @@ const test = base.extend({
 });
 
 const unique = () => `Traveler_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
+let fixtureRegistrationClient = 0;
 async function register(context: BrowserContext, username = unique()) {
   const response = await context.request.post("/api/auth", {
+    // API fixtures represent separate clients; leave browser auth on its real quota bucket.
+    headers: { "X-Forwarded-For": `192.0.2.${++fixtureRegistrationClient}` },
     data: { username, email: `${username}@example.test`, password: "Disposable-test-12345" },
   });
   await expect(response, "Demo registration should succeed").toBeOK();
@@ -244,7 +248,7 @@ test("generation has an accessible animated journey and keeps inputs on failure"
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
       .violations,
   ).toEqual([]);
-  await page.screenshot({ path: "/tmp/voyager-generation.png", fullPage: true });
+  await page.screenshot({ path: test.info().outputPath("voyager-generation.png"), fullPage: true });
   finish();
   await expect(page.getByRole("alert").filter({ hasText: "took too long" })).toBeVisible();
   await expect(page.getByLabel("Destination", { exact: true })).toHaveValue("Lisbon, Portugal");
@@ -317,14 +321,20 @@ test("generation previews reset on repair, preserve inputs on failure, and can b
   const preview = page.getByRole("region", { name: "Itinerary preview" });
   await expect(preview).toContainText("A preview-only museum");
   await expect(progress.getByRole("status")).toContainText("1 of 3 days");
-  await page.screenshot({ path: "/tmp/voyager-progressive-preview-desktop.png", fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("voyager-progressive-preview-desktop.png"),
+    fullPage: true,
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
       .violations,
   ).toEqual([]);
-  await page.screenshot({ path: "/tmp/voyager-progressive-preview.png", fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("voyager-progressive-preview.png"),
+    fullPage: true,
+  });
   await emit({ type: "preview", days: [] });
   await expect(preview).toHaveCount(0);
   await emit({
@@ -407,7 +417,10 @@ test("basic itineraries stay labelled after saving, reopening and guest sharing"
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
       .violations,
   ).toEqual([]);
-  await page.screenshot({ path: "/tmp/voyager-basic-itinerary.png", fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("voyager-basic-itinerary.png"),
+    fullPage: true,
+  });
 });
 test("unmatched Google listings offer a search, and only transient detail errors offer retry", async ({
   page,
@@ -477,7 +490,10 @@ test("unmatched Google listings offer a search, and only transient detail errors
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
       .violations,
   ).toEqual([]);
-  await page.screenshot({ path: "/tmp/voyager-unmatched-google.png", fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("voyager-unmatched-google.png"),
+    fullPage: true,
+  });
 });
 test("manual activities can be added, moved between days, and removed", async ({ page }) => {
   await sample(page);
@@ -630,7 +646,11 @@ test("two coffee requests apply and undo removes only the second cafe", async ({
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText(cafe.name);
   await dialog.getByRole("button", { name: "Apply changes" }).click();
-  await expect(page.locator(".timeline-item").filter({ hasText: cafe.name })).toBeVisible();
+  await expect(
+    page
+      .locator(".timeline-item")
+      .filter({ has: page.getByRole("button", { name: cafe.name, exact: true }) }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: new RegExp("Stop .*" + cafe.name) })).toBeVisible();
   const days = () =>
     page.evaluate(() => JSON.parse(sessionStorage.getItem("voyager:draft:v1")!).days);
@@ -684,11 +704,23 @@ test("two coffee requests apply and undo removes only the second cafe", async ({
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await expect(dialog).toContainText(second.name);
   await dialog.getByRole("button", { name: "Apply changes" }).click();
-  await expect(page.locator(".timeline-item").filter({ hasText: second.name })).toBeVisible();
-  await expect(page.locator(".timeline-item").filter({ hasText: cafe.name })).toBeVisible();
+  await expect(
+    page
+      .locator(".timeline-item")
+      .filter({ has: page.getByRole("button", { name: second.name, exact: true }) }),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator(".timeline-item")
+      .filter({ has: page.getByRole("button", { name: cafe.name, exact: true }) }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Undo LLM changes" }).click();
   await expect.poll(days).toEqual(firstDays);
-  await expect(page.locator(".timeline-item").filter({ hasText: second.name })).toHaveCount(0);
+  await expect(
+    page
+      .locator(".timeline-item")
+      .filter({ has: page.getByRole("button", { name: second.name, exact: true }) }),
+  ).toHaveCount(0);
 });
 test("reviews cheaper options from the shortcut or manual input, then applies and undoes the swap", async ({
   page,
@@ -1445,7 +1477,7 @@ test("desktop and phone layouts remain accessible without overflow", async ({ pa
   await page.getByRole("button", { name: "Build my itinerary", exact: true }).click();
   await expect(page.locator(".timeline-item")).toHaveCount(4);
   await page.setViewportSize({ width: 1536, height: 1024 });
-  await page.screenshot({ path: "/tmp/voyager-desktop.png", fullPage: true });
+  await page.screenshot({ path: test.info().outputPath("voyager-desktop.png"), fullPage: true });
   const tripAudit = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();
@@ -1454,7 +1486,7 @@ test("desktop and phone layouts remain accessible without overflow", async ({ pa
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
-  await page.screenshot({ path: "/tmp/voyager-mobile.png", fullPage: true });
+  await page.screenshot({ path: test.info().outputPath("voyager-mobile.png"), fullPage: true });
   const phoneAudit = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();
@@ -1478,10 +1510,9 @@ test("keyboard controls and dialog focus restore correctly", async ({ page }) =>
   await expect(mode).toContainText("Transit");
   await expect(mode).toBeFocused();
 });
-test("valid reorders apply immediately without place or AI lookups, and reuse displayed routes", async ({
+test("valid reorders apply immediately and estimate travel without route, place or AI lookups", async ({
   page,
 }) => {
-  await page.clock.install();
   const routeOrders: string[][] = [];
   page.on("request", (request) => {
     if (new URL(request.url()).pathname === "/api/routes") {
@@ -1491,39 +1522,29 @@ test("valid reorders apply immediately without place or AI lookups, and reuse di
   });
   await sample(page);
   await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
-  expect(routeOrders).toHaveLength(1);
-  const originalOrder = routeOrders[0];
-  const movedOrder = [originalOrder[1], originalOrder[0], ...originalOrder.slice(2)];
+  expect(routeOrders).toHaveLength(0);
   const lookups: string[] = [];
   page.on("request", (request) => {
     if (/\/api\/(places\/|planner\/)/.test(request.url())) lookups.push(request.url());
   });
-  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
-  const movedRoute = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === "/api/routes" &&
-      response.request().postDataJSON().activities[0].id === movedOrder[0],
-  );
-  await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
+  await moveActivity(page, "Pastéis de Belém", "ArrowDown");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Jerónimos Monastery",
   );
   await expect(page.locator(".timeline-item .activity-time").first()).toHaveText("09:00");
-  // Finish the changed order's debounced request before testing the cached return.
-  await page.clock.runFor(500);
-  expect((await movedRoute).ok()).toBe(true);
+  // Sorting uses local transfer estimates without a debounced provider request.
+  await page.waitForTimeout(500);
   await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
-  expect(routeOrders).toEqual([originalOrder, movedOrder]);
-  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Move up", exact: true }).click();
+  expect(routeOrders).toEqual([]);
+  await moveActivity(page, "Pastéis de Belém", "ArrowUp");
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Pastéis de Belém",
   );
-  // A cache miss would dispatch another request after the 250 ms debounce.
-  await page.clock.runFor(500);
+  // Returning to the original order also stays local.
+  await page.waitForTimeout(500);
   await expect(page.getByText(/Illustrative route · travel times/).first()).toBeVisible();
-  expect(routeOrders).toEqual([originalOrder, movedOrder]);
+  expect(routeOrders).toEqual([]);
   expect(lookups).toEqual([]);
 });
 test("reorders warn only about scheduling conflicts and preserve the current order on cancel", async ({
@@ -1545,20 +1566,18 @@ test("reorders warn only about scheduling conflicts and preserve the current ord
     });
   });
   await sample(page);
-  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
+  await moveActivity(page, "Pastéis de Belém", "ArrowDown");
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("Jerónimos Monastery is closed at 09:00");
   await expect(dialog).not.toContainText("no cost estimate");
   await expect(dialog).not.toContainText("Trip estimate");
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.screenshot({ path: "/tmp/voyager-reorder-conflict.png" });
+  await page.screenshot({ path: test.info().outputPath("voyager-reorder-conflict.png") });
   await page.getByRole("button", { name: "Discard changes", exact: true }).click();
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
     "Pastéis de Belém",
   );
-  await page.getByRole("button", { name: "Options for Pastéis de Belém", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
+  await moveActivity(page, "Pastéis de Belém", "ArrowDown");
   await page.getByRole("button", { name: "Apply changes", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.locator(".timeline-item .activity-name").first()).toHaveText(
@@ -1599,10 +1618,13 @@ test("reported price ranges show group costs, persist through edits, and allow f
   await expect(first).toContainText("$40.00–$60.00 est. · group of 2");
   await expect(page.locator(".budget-overview")).toContainText("$90.00–$110.00");
   await expect(first).toContainText("planned");
-  await page.screenshot({ path: "/tmp/voyager-price-ranges-desktop.png" });
+  await page.screenshot({ path: test.info().outputPath("voyager-price-ranges-desktop.png") });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: "/tmp/voyager-price-ranges-mobile.png", fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("voyager-price-ranges-mobile.png"),
+    fullPage: true,
+  });
   expect(
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze())
       .violations,

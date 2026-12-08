@@ -1490,6 +1490,79 @@ input[type="checkbox"] {
   display: flex;
   gap: 0;
 }
+.timeline-heading-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.commute-row {
+  grid-column: 3 / -1;
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid #d9e9e7;
+  border-radius: 10px;
+  background: #f5faf9;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.commute-heading,
+.commute-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.commute-heading {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.commute-destination {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--primary);
+}
+.commute-destination > svg {
+  flex-shrink: 0;
+}
+.commute-destination > span,
+.commute-warning > span {
+  overflow-wrap: anywhere;
+}
+.commute-row .select-trigger {
+  min-width: 128px;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.commute-buffer,
+.commute-note {
+  color: var(--muted);
+}
+.commute-note,
+.commute-warning {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.commute-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: #8b4c12;
+}
+.commute-warning > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.road-route-actions {
+  padding: 0 18px 12px;
+}
+.road-route-actions .map-footnote {
+  padding: 8px 0 0;
+}
 .activity-controls .icon-button {
   width: 32px;
   height: 32px;
@@ -1516,6 +1589,126 @@ input[type="checkbox"] {
 }
 .activity-name:hover {
   color: var(--primary);
+}
+.activity-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px;
+  align-items: start;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.place-photo {
+  margin: 0;
+  min-width: 0;
+}
+.place-photo-frame {
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #edf3f1;
+}
+.place-photo-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.place-photo-open {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: zoom-in;
+}
+.place-photo-open:focus-visible {
+  outline-offset: -3px;
+}
+.place-photo-open > svg {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  box-sizing: content-box;
+  padding: 4px;
+  border-radius: 5px;
+  background: #112b3cd9;
+  color: white;
+}
+.place-photo-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 100%;
+  min-height: 84px;
+  padding: 10px;
+  color: #526565;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.place-photo-placeholder.is-loading {
+  background: linear-gradient(110deg, #edf3f1, #e3edeb, #edf3f1);
+}
+.place-photo-thumbnail .place-photo-placeholder {
+  gap: 3px;
+  padding: 4px;
+}
+.place-photo-thumbnail .place-photo-placeholder svg {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+.place-photo-placeholder button {
+  border: 0;
+  padding: 2px;
+  background: transparent;
+  color: var(--primary);
+  text-decoration: underline;
+  font: inherit;
+}
+.place-photo-attribution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.place-photo-attribution a {
+  color: inherit;
+  text-decoration: underline;
+}
+.place-photo-preview {
+  width: 100%;
+  margin-bottom: 12px;
+}
+.place-photo-preview .place-photo-frame {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 240px;
+}
+.place-photo-full {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 65dvh;
+  object-fit: contain;
+}
+.place-photo-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.place-photo-author img {
+  flex: none;
+  border-radius: 50%;
 }
 .activity-description {
   overflow-wrap: anywhere;
@@ -2047,6 +2240,244 @@ input[type="checkbox"] {
 }
 .activity-detail-body > p {
   color: var(--muted);
+}
+.alternative-picker,
+.alternative-picker-fieldset {
+  min-width: 0;
+}
+.alternative-picker-current {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  margin-bottom: 20px;
+  border-radius: 10px;
+  background: var(--background);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.alternative-picker-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.alternative-picker-fieldset legend {
+  margin-bottom: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.alternative-picker-options {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.alternative-pick-option {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.alternative-pick-option.selected {
+  border-color: var(--primary);
+  background: #f0f8f7;
+}
+.alternative-pick-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px;
+  align-items: start;
+  gap: 14px;
+}
+.alternative-pick-copy,
+.alternative-pick-photo {
+  min-width: 0;
+}
+.alternative-pick-photo .place-photo-frame {
+  min-height: 84px;
+}
+.alternative-pick-label {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  cursor: pointer;
+}
+.alternative-pick-label input {
+  margin: 4px 0 0;
+}
+.alternative-pick-label:has(input:disabled) {
+  cursor: default;
+}
+.alternative-pick-summary {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.alternative-pick-summary strong {
+  font-size: 15px;
+}
+.alternative-pick-unavailable {
+  margin: 10px 0 0;
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.alternative-picker-empty {
+  padding: 18px 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.alternative-picker-preview {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.alternative-picker-preview h3,
+.alternative-picker-preview h4 {
+  margin-bottom: 12px;
+}
+.alternative-picker-budget {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 12px;
+}
+.alternative-picker-budget > div {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--background);
+}
+.alternative-picker-budget dt {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.alternative-picker-budget dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.alternative-picker-change {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.alternative-picker-times {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.alternative-picker-times li {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  font-size: 13px;
+}
+.alternative-picker-times li > span:last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.activity-alternatives {
+  margin-top: 24px;
+  padding-top: 22px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.activity-alternatives h3 {
+  margin-bottom: 8px;
+}
+.alternative-list {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.alternative-option {
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.alternative-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.alternative-heading strong {
+  font-size: 15px;
+  line-height: 1.5;
+}
+.alternative-cost {
+  color: var(--primary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.alternative-reason,
+.alternative-address,
+.price-estimate-note {
+  margin: 9px 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.official-ticket-price {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.official-ticket-price p {
+  margin: 6px 0;
+}
+.official-ticket-price a {
+  color: var(--primary);
+}
+.alternative-address {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+}
+.alternative-address svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+.alternative-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.alternative-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.saved-place-note {
+  padding: 12px;
+  border-left: 3px solid var(--primary);
+  border-radius: 0 8px 8px 0;
+  background: #f0f6f5;
+  font-size: 13px;
+  line-height: 1.6;
 }
 .detail-facts {
   display: flex;
@@ -2683,6 +3114,30 @@ input[type="checkbox"] {
   }
 }
 @media (max-width: 520px) {
+  .alternative-pick-overview {
+    grid-template-columns: minmax(0, 1fr) 96px;
+    gap: 12px;
+  }
+  .commute-row {
+    padding: 10px;
+  }
+  .commute-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .commute-row .select-trigger {
+    width: 100%;
+    min-width: 0;
+  }
+  .activity-summary {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .place-photo-thumbnail {
+    grid-row: 1;
+    width: 100%;
+    max-width: 240px;
+  }
   .preview-map .marker-label {
     display: none;
   }
