@@ -122,6 +122,33 @@ describe("official ticket price lookup", () => {
     expect(reportEvidence).not.toHaveBeenCalled();
   });
 
+  it("keeps a park's general admission free when an optional amenity charges its own fee", async () => {
+    const website = "https://publicpark.org/";
+    const evidence = "No, there is not an admission fee for the park.";
+    mocks.pages.mockResolvedValue([
+      {
+        url: `${website}faq`,
+        lines: ["Is there an admission fee for the park?", evidence, "Skate rentals cost USD 19."],
+      },
+    ]);
+    await expect(
+      officialTicketPrice("place_id", visitDate, {
+        signal: new AbortController().signal,
+        website,
+        freeVisitContext: { currency: "USD", exteriorVisit: false, parkVisit: true },
+      }),
+    ).resolves.toMatchObject({
+      status: "found",
+      price: { amount: 0, freeVisit: "admission", sourceUrl: `${website}faq` },
+    });
+    expect(mocks.pages).toHaveBeenCalledWith(website, expect.any(AbortSignal), {
+      includeMenu: false,
+      includeEstimateContext: true,
+      includeParkContext: true,
+    });
+    expect(mocks.extract).not.toHaveBeenCalled();
+  });
+
   it("skips provider and website requests in demo mode", async () => {
     mocks.demo.mockReturnValue(true);
     await expect(

@@ -13,7 +13,7 @@ import { officialTicketPrice, type OfficialTicketPageCache } from "./official-ti
 
 type Place = Activity | ActivityAlternative;
 type Quote = NonNullable<Place["officialTicket"]>;
-type AdmissionIntent = "general" | "exterior" | "ticketed";
+type AdmissionIntent = "general" | "exterior" | "park" | "ticketed";
 type Lookup = {
   placeId: string;
   visitDate: string;
@@ -52,6 +52,14 @@ function admissionIntent(place: Place, kind?: OfficialPriceKind): AdmissionInten
     )
   )
     return "ticketed";
+  if (
+    (place.category === "nature" || place.category === "sightseeing") &&
+    /\bpark\b/i.test(place.name)
+  ) {
+    const parkFacility =
+      /\b(?:ice[- ]skat(?:e|ing)|skating ribbon|rock[- ]climb(?:ing)?|climbing wall|climb (?:the )?wall|mini(?:ature)?[- ]golf|conservatory|water park|zoo|aquarium|museum|equipment rental)\b/i;
+    return parkFacility.test(`${place.name} ${description}`) ? "ticketed" : "park";
+  }
   return /\b(?:exterior|outside|outdoors?|public plaza|sidewalk|street[- ]level)\b/i.test(
     description,
   )
@@ -187,12 +195,14 @@ export async function enrichOfficialTicketPrices<T extends Itinerary>(
                 pageCache,
                 ...(item.website !== undefined && { website: item.website }),
                 ...(item.kind && { kind: item.kind }),
-                ...((item.admissionIntent === "general" || item.admissionIntent === "exterior") && {
-                  freeVisitContext: {
-                    currency: trip.input.currency,
-                    exteriorVisit: item.admissionIntent === "exterior",
-                  },
-                }),
+                ...(item.admissionIntent &&
+                  item.admissionIntent !== "ticketed" && {
+                    freeVisitContext: {
+                      currency: trip.input.currency,
+                      exteriorVisit: item.admissionIntent === "exterior",
+                      ...(item.admissionIntent === "park" && { parkVisit: true }),
+                    },
+                  }),
                 ...(websiteEvidence &&
                   item.priority === 0 && {
                     onWebsiteEvidence: (evidence: OfficialWebsiteEvidence) => {

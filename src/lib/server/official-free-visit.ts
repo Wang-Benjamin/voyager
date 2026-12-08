@@ -41,6 +41,176 @@ const roadViewing = new RegExp(
   "i",
 );
 const outdoor = /\b(?:outdoors?|open[- ]air|paved\s+surfaces?|plaza|public\s+park|sidewalk)\b/i;
+const parkAmenity =
+  /\b(?:climbing\s+walls?|mini(?:ature)?[- ]?golf|golf\s+courses?|skating(?:\s+ribbon)?|ice\s+(?:rink|skating)|skate\s+rentals?|rentals?|class(?:es)?|lessons?|cafes?|restaurants?|parking|conservatory|zoo|museum|theat(?:er|re)|swimming|pools?|field\s*house|event\s+permits?|picnic\s+permits?)\b/i;
+const parkEntryScope =
+  /\b(?:general\s+)?(?:park|park\s+grounds|grounds)\s+(?:admission|entry|entrance|access)\b|\b(?:admission|entry|entrance|access|enter|entering)\b[^.!?;]{0,45}\b(?:the\s+)?park\b/i;
+const noParkFee =
+  /\bthere\s+is\s+(?:not\s+an?\s+|no\s+)(?:general\s+)?(?:admission|entry|entrance)\s+(?:fee|charge)\s+(?:for|to)\s+(?:the\s+)?park\b|\bno\s+(?:general\s+)?(?:admission|entry|entrance)\s+(?:fee|charge)(?:\s+is\s+(?:required|charged))?\s+(?:for|to|to\s+enter)\s+(?:the\s+)?park\b|\bno\s+fee\s+to\s+enter\s+(?:the\s+)?park\b|\b(?:the\s+)?park\s+(?:has\s+no|does\s+not\s+charge\s+(?:an?\s+)?)\s*(?:general\s+)?(?:admission|entry|entrance)\s+(?:fee|charge)\b|\b(?:admission|entry|entrance)\s+to\s+(?:the\s+)?park\s+is\s+free\b/i;
+const parkQuestion =
+  /\b(?:is\s+there|does\s+(?:the\s+)?park\s+charge)\b[^?]{0,100}\b(?:admission|entry|entrance)\s+(?:fee|charge)\b[^?]*\?/i;
+const publicParkCharacter =
+  /\b(?:public|municipal|city|county|government[- ]owned)\s+(?:outdoor\s+)?park\b|\bgreat\s+public\s+spaces\b|\bpublic(?:['’]s)?\s+use\s+and\s+benefit\b|\b(?:owned|managed|operated|maintained)\s+by\s+(?:the\s+)?(?:city|county|municipality|[a-z ]{0,40}park\s+district)\b/i;
+const ordinaryParkGrounds =
+  /\b(?:walking\s+(?:paths?|trails?)|pedestrian\s+(?:paths?|walkways?)|walkways?|trails?|lakefront|park\s+grounds|open\s+green\s+space|acres|outdoor\s+(?:park|space))\b/i;
+const parkPaths =
+  /\b(?:walking\s+(?:paths?|trails?)|pedestrian\s+(?:paths?|walkways?)|walkways?|trails?)\b/i;
+const excludedPark =
+  /\b(?:national|theme|amusement|safari|water|adventure|business|office|industrial)\s+parks?\b|\b(?:private|gated|fee[- ]based)\s+park\b/i;
+
+function parkClauses(text: string) {
+  return text
+    .split(/(?<=[.!?])\s+|\n|;\s*|\b(?:however|but)\b/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function separateParkAmenity(text: string) {
+  return parkAmenity.test(text) && !parkEntryScope.test(text);
+}
+
+function escortOrPermitRule(text: string) {
+  if (/\b(?:admission|entry)\s+(?:is\s+)?free\b|\bfree\s+(?:admission|entry)\b/i.test(text))
+    return false;
+  const escort =
+    /\b(?:youth|children|minors?|under\s+\d|ages?\s+\d)\b/i.test(text) &&
+    /\b(?:accompanied|escorted|supervised|guardian|chaperon(?:e|ed))\b/i.test(text);
+  const permit =
+    /\b(?:events?|groups?|gatherings?|picnics?)\b/i.test(text) &&
+    /\bpermits?\b/i.test(text) &&
+    !/\b(?:closed|closure|access\s+restricted|entry\s+restricted)\b/i.test(text);
+  return escort || permit;
+}
+
+function parkAccessConflict(pages: Page[], date: string, currency: string) {
+  for (const page of pages)
+    for (const lines of page.channels) {
+      for (const line of lines) {
+        if (line.startsWith("Structured Offer: ")) {
+          if (!separateParkAmenity(line) && paidAdultOffer(line, date)) return true;
+          continue;
+        }
+        for (const clause of parkClauses(line)) {
+          if (separateParkAmenity(clause) || escortOrPermitRule(clause)) continue;
+          if (
+            /\b(?:admission|entry|entrance|day[- ]use\s+(?:pass|fee)|visitor\s+fee)\b/i.test(
+              clause,
+            ) &&
+            !unrelated.test(clause) &&
+            monetaryCharge(clause, currency)
+          )
+            return true;
+          if (
+            !noParkFee.test(clause) &&
+            /\b(?:admission|entry|entrance|day[- ]use)\s+(?:fee|charge|pass)(?:\s+is|\s+are)?\s+(?:required|charged|payable|applies)\b|\b(?:admission|entry|entrance)\s+(?:requires?|costs?|is\s+paid)\b/i.test(
+              clause,
+            )
+          )
+            return true;
+          const relevant =
+            parkEntryScope.test(clause) ||
+            (/\b(?:park|grounds)\b/i.test(clause) &&
+              /\b(?:closed|closure|members?|residents?|private|tickets?|reservation)\b/i.test(
+                clause,
+              ));
+          if (
+            relevant &&
+            (restricted(clause) ||
+              /\b(?:closed|closure|access\s+restricted|entry\s+restricted)\b/i.test(clause))
+          )
+            return true;
+          if (
+            /\b(?:admission|entry|entrance|general\s+park\s+access)\b/i.test(clause) &&
+            /\b(?:valid|effective|until|through|from|for)\b/i.test(clause) &&
+            !datesApply(clause, date)
+          )
+            return true;
+        }
+      }
+      // Preserve split general-admission rows without binding an amenity's rate to
+      // an earlier statement about the grounds.
+      for (let index = 0; index < lines.length; index++)
+        for (let count = 2; count <= 3 && index + count <= lines.length; count++) {
+          const text = lines.slice(index, index + count).join(" ");
+          if (gap.test(text) || parkAmenity.test(text) || unrelated.test(text)) continue;
+          if (admission.test(text) && monetaryCharge(text, currency)) return true;
+        }
+    }
+  return false;
+}
+
+function parkGroundProof(page: Page): string | null {
+  const lines = [...new Set(page.channels.flat().filter((line) => line && !gap.test(line)))];
+  if (excludedPark.test(lines.join(" "))) return null;
+  const publicIndex = lines.findIndex((line) => publicParkCharacter.test(line));
+  const ordinaryGround = (line: string) =>
+    ordinaryParkGrounds.test(line) &&
+    (!separateParkAmenity(line) ||
+      /\bpark\s+(?:totals?|covers?|encompasses?|includes?)\b|\blakefront\b|\b[\d,.]+\s+acres\b|\bpublic(?:['’]s)?\s+use\s+and\s+benefit\b/i.test(
+        line,
+      ));
+  const parkIdentity = (line: string) =>
+    /\bpark\b/i.test(line) &&
+    (ordinaryGround(line) || (!separateParkAmenity(line) && line.length <= 140));
+  const parkIndex =
+    publicIndex >= 0 && parkIdentity(lines[publicIndex])
+      ? publicIndex
+      : lines.findIndex(parkIdentity);
+  const groundIndex =
+    publicIndex >= 0 && ordinaryGround(lines[publicIndex])
+      ? publicIndex
+      : lines.findIndex(ordinaryGround);
+  if (publicIndex < 0 || parkIndex < 0 || groundIndex < 0) return null;
+  const pathIndex = lines.findIndex((line) => parkPaths.test(line) && ordinaryGround(line));
+  const hoursIndex = lines.findIndex((line) => /\bpark\s+hours\b/i.test(line));
+  const openIndex = lines.findIndex(
+    (line) => /\bopen\b|\b\d{1,2}:\d{2}\s*(?:am|pm)\b/i.test(line) && !separateParkAmenity(line),
+  );
+  if (pathIndex < 0 && hoursIndex < 0) return null;
+  const indices = [
+    ...new Set([
+      publicIndex,
+      parkIndex,
+      groundIndex,
+      ...(pathIndex >= 0 ? [pathIndex] : [hoursIndex, ...(openIndex >= 0 ? [openIndex] : [])]),
+    ]),
+  ].sort((a, b) => a - b);
+  const evidence = indices.map((index) => lines[index]).join(" ");
+  return evidence.length <= 1200 ? evidence : null;
+}
+
+function freeParkVisit(pages: Page[], date: string): FreeVisit | null {
+  for (const page of pages) {
+    for (const lines of page.channels)
+      for (let index = 0; index < lines.length; index++) {
+        for (let count = 1; count <= 3 && index + count <= lines.length; count++) {
+          const evidence = lines.slice(index, index + count).join(" ");
+          if (!evidence || evidence.length > 1200 || gap.test(evidence)) continue;
+          const answerNo =
+            /\bpark\b/i.test(evidence) &&
+            parkQuestion.test(evidence) &&
+            /\?\s*No\b/i.test(evidence) &&
+            !parkAmenity.test(evidence.split("?")[0]);
+          if (!noParkFee.test(evidence) && !answerNo) continue;
+          const clauses = parkClauses(evidence);
+          if (
+            clauses.some(
+              (clause) =>
+                !separateParkAmenity(clause) &&
+                !escortOrPermitRule(clause) &&
+                (restricted(clause) || !datesApply(clause, date)),
+            )
+          )
+            continue;
+          return { sourceUrl: page.url, evidence, freeVisit: "admission" };
+        }
+      }
+    const evidence = parkGroundProof(page);
+    if (evidence && datesApply(evidence, date))
+      return { sourceUrl: page.url, evidence, freeVisit: "admission" };
+  }
+  return null;
+}
 
 function validDate(value: string) {
   return (
@@ -215,11 +385,17 @@ function publicViewing(text: string, all: string, exteriorVisit: boolean) {
 export function freeOfficialVisit(
   input: OfficialTicketPage[],
   visitDate: string,
-  options: { currency: string; exteriorVisit: boolean },
+  options: { currency: string; exteriorVisit: boolean; parkVisit?: boolean },
 ): FreeVisit | null {
   if (!validDate(visitDate) || !/^[A-Z]{3}$/.test(options.currency)) return null;
   const pages = prepare(input);
-  if (!pages || contradictory(pages, visitDate, options.currency)) return null;
+  if (!pages) return null;
+  if (options.parkVisit) {
+    if (parkAccessConflict(pages, visitDate, options.currency)) return null;
+    const park = freeParkVisit(pages, visitDate);
+    if (park) return park;
+  }
+  if (contradictory(pages, visitDate, options.currency)) return null;
   const viewing: FreeVisit[] = [];
   for (const page of pages) {
     const all = page.channels.flat().join(" ");

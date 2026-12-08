@@ -18,6 +18,7 @@ import { menuPriceEvidence } from "./official-menu-evidence";
 type PageLoad = {
   includesMenu: boolean;
   includesEstimateContext: boolean;
+  includesParkContext: boolean;
   task: Promise<{ website: string | null; pages: OfficialTicketPage[] }>;
 };
 export type OfficialTicketPageCache = Map<string, PageLoad>;
@@ -33,7 +34,7 @@ export async function officialTicketPrice(
     kind?: OfficialPriceKind;
     onMenuEvidence?: (evidence: OfficialMenuEvidence) => void;
     onWebsiteEvidence?: (evidence: OfficialWebsiteEvidence) => void;
-    freeVisitContext?: { currency: string; exteriorVisit: boolean };
+    freeVisitContext?: { currency: string; exteriorVisit: boolean; parkVisit?: boolean };
   },
 ): Promise<OfficialTicketPriceResult> {
   options.signal.throwIfAborted();
@@ -45,18 +46,23 @@ export async function officialTicketPrice(
   const signal = AbortSignal.any([options.signal, AbortSignal.timeout(20000)]);
   const includeMenu = options.kind === "set-meal";
   const includeEstimateContext = Boolean(options.onWebsiteEvidence || options.freeVisitContext);
+  const includeParkContext = Boolean(options.freeVisitContext?.parkVisit);
   let website: string | null = null;
   try {
     let loadedPages = options.pageCache?.get(placeId);
     if (
       !loadedPages ||
       (includeMenu && !loadedPages.includesMenu) ||
-      (includeEstimateContext && !loadedPages.includesEstimateContext)
+      (includeEstimateContext && !loadedPages.includesEstimateContext) ||
+      (includeParkContext && !loadedPages.includesParkContext)
     ) {
       const pageOptions = {
         includeMenu: includeMenu || Boolean(loadedPages?.includesMenu),
         ...((includeEstimateContext || loadedPages?.includesEstimateContext) && {
           includeEstimateContext: true,
+        }),
+        ...((includeParkContext || loadedPages?.includesParkContext) && {
+          includeParkContext: true,
         }),
       };
       const task = (async () => {
@@ -75,6 +81,7 @@ export async function officialTicketPrice(
       loadedPages = {
         includesMenu: pageOptions.includeMenu,
         includesEstimateContext: Boolean(pageOptions.includeEstimateContext),
+        includesParkContext: Boolean(pageOptions.includeParkContext),
         task,
       };
       options.pageCache?.set(placeId, loadedPages);

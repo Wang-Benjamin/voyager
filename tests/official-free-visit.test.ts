@@ -205,3 +205,146 @@ describe("free proof input and evidence guards", () => {
     expect(pages).toEqual(snapshot);
   });
 });
+
+describe("verified general public park grounds", () => {
+  function park(lines: string[], parkVisit = true) {
+    return freeOfficialVisit([{ url, lines }], date, { ...options, parkVisit });
+  }
+  const faq =
+    "No, there is not an admission fee for the park. However, there are costs associated with the climbing wall, mini golf, skating ribbon, and cafe.";
+
+  it("recognizes the explicit no-general-entry-fee FAQ without declaring activities free", () => {
+    expect(park([faq])).toEqual({ sourceUrl: url, evidence: faq, freeVisit: "admission" });
+    expect(park([faq], false)).toBeNull();
+  });
+  it.each([
+    "There is no admission fee for the park.",
+    "There is not an entry fee to the park.",
+    "No admission fee is charged for the park.",
+    "There is no fee to enter the park.",
+    "The park has no admission fee.",
+    "The park does not charge an admission fee.",
+    "Admission to the park is free.",
+  ])("accepts a direct general park fee declaration: %s", (line) => {
+    expect(park([line])).toEqual({ sourceUrl: url, evidence: line, freeVisit: "admission" });
+  });
+  it("pairs a park FAQ question and answer without treating the question alone as proof", () => {
+    expect(park(["Is there an admission fee to enter the park?", "No."])?.freeVisit).toBe(
+      "admission",
+    );
+    expect(park(["Riverside Park FAQ", "Is there an admission fee?", "No."])?.freeVisit).toBe(
+      "admission",
+    );
+    expect(park(["Is there an admission fee to enter the park?"])).toBeNull();
+    expect(park(["Is admission to the park free?", "No."])).toBeNull();
+  });
+  it("preserves park admission scope alongside separately priced amenities and unrelated access rules", () => {
+    const lines = [
+      faq,
+      "Climbing wall entry costs USD 20.",
+      "Mini golf admission: USD 15.",
+      "Skate rentals: USD 12.",
+      "Skating classes require reservations.",
+      "Park visitors under 18 must be accompanied by a parent or guardian.",
+      "Picnic groups and special events require permits.",
+    ];
+    expect(park(lines)).toEqual({ sourceUrl: url, evidence: faq, freeVisit: "admission" });
+  });
+  it("uses the same venue's affirmative public-space purpose, outdoor grounds and park hours", () => {
+    const lines = [
+      "Lincoln (Abraham) Park",
+      "Park Hours",
+      "Open",
+      "6:00 am-11:00 pm",
+      "Lincoln Park totals 1,188.62 acres and it lies along the lakefront.",
+      "The park was selected as one of the 2009 Great Public Spaces in America, recognizing city leaders and citizens who worked to protect 1,200 acres for the public's use and benefit.",
+      "A historical account records a donation of mute swans.",
+      "Zoo admission USD 25.",
+      "Conservatory entry USD 10.",
+    ];
+    const result = park(lines);
+    expect(result?.freeVisit).toBe("admission");
+    expect(result?.evidence).toContain("Park Hours");
+    expect(result?.evidence).toContain("public's use and benefit");
+    expect(result?.evidence).not.toContain("donation of mute swans");
+    expect(result?.evidence).not.toContain("Zoo admission");
+    expect(park(lines, false)).toBeNull();
+  });
+  it("recognizes public municipal grounds with ordinary walking paths without requiring a fee sentence", () => {
+    const lines = [
+      "Riverside Park",
+      "This municipal park provides outdoor park grounds and walking trails for public use.",
+    ];
+    expect(park(lines)?.freeVisit).toBe("admission");
+  });
+  it("accepts public-use grounds and a Park Hours heading even when facility widgets omit the clock", () => {
+    const lines = [
+      "Lincoln (Abraham) Park",
+      "Park Hours",
+      "Lincoln Park totals 1,188.62 acres along the lakefront and includes a zoo, conservatory and museum.",
+      "Lincoln Park was named one of the 2009 Great Public Spaces in America for the efforts to protect 1,200 acres for the public's use and benefit.",
+      "The history records a donation of mute swans.",
+      "Zoo admission USD 25.",
+    ];
+    expect(park(lines)?.freeVisit).toBe("admission");
+    expect(park(lines)?.evidence).toContain("public's use and benefit");
+    expect(park(lines)?.evidence).toContain("Park Hours");
+  });
+  it.each([
+    ["Riverside Park", "Park Hours", "Open", "6:00 am-11:00 pm"],
+    ["This park has walking trails and lovely lakefront views."],
+    ["A public park with a visitor center."],
+    ["Public Park Hours: Open 9:00 am-5:00 pm"],
+    ["This national park offers public outdoor walking trails and park grounds."],
+    ["This public theme park has walking paths and Park Hours: Open 9:00 am-5:00 pm"],
+    ["A public amusement park with outdoor walkways."],
+    ["A private park has public walking trails and lakefront grounds."],
+    ["Free parking at the municipal park."],
+    ["The park skating ribbon is free for residents."],
+  ])("does not infer free admission from insufficient or paid-park context: %j", (...lines) => {
+    expect(park(lines)).toBeNull();
+  });
+  it.each([
+    ["General park admission: USD 10."],
+    ["Park entry requires a day-use pass."],
+    ["Park grounds are closed to the public during the permitted event."],
+    ["There is no admission fee for the park only on Tuesdays."],
+    ["There is no admission fee for the park.", "General park admission", "Adult", "USD 10"],
+  ])("preserves general paid admission and access conflicts: %j", (...extra) => {
+    expect(park([faq, ...extra])).toBeNull();
+  });
+  it("does not stitch public ownership and ordinary grounds from different linked pages", () => {
+    expect(
+      freeOfficialVisit(
+        [
+          {
+            url,
+            lines: [
+              "Riverside Park",
+              "This public park is protected for the public's use and benefit.",
+            ],
+          },
+          {
+            url: "https://official.example/another-park",
+            lines: ["An outdoor lakefront with walking trails."],
+          },
+        ],
+        date,
+        { ...options, parkVisit: true },
+      ),
+    ).toBeNull();
+  });
+  it("keeps direct no-fee answers behind the original omission/date and evidence bounds", () => {
+    expect(
+      park([
+        "Is there an admission fee to enter the park?",
+        "[Unrelated page content omitted]",
+        "No.",
+      ]),
+    ).toBeNull();
+    const pages = [
+      { url, lines: [faq, "Park admission prices valid from 2026-01-01 through 2026-12-31."] },
+    ];
+    expect(freeOfficialVisit(pages, "2027-01-01", { ...options, parkVisit: true })).toBeNull();
+  });
+});

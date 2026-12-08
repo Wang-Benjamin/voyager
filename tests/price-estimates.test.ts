@@ -149,6 +149,75 @@ afterEach(() => {
 });
 
 describe("missing itinerary price enrichment", () => {
+  it("requests a typical local allowance for unknown venues or inapplicable website prices and prices both alternatives in the same call", async () => {
+    const trip = fixture([
+      stop("main", {
+        category: "museum",
+        alternatives: [
+          alternative("first", { category: "museum" }),
+          alternative("second", { category: "museum" }),
+        ],
+      }),
+    ]);
+    vi.mocked(providerJson).mockResolvedValue(
+      completion([
+        { id: "e3", amount: 1800, basis: "person" },
+        { id: "e1", amount: 2400, basis: "person" },
+        { id: "e2", amount: 1200, basis: "person" },
+      ]),
+    );
+    const result = await enrichMissingPrices(trip, {
+      websiteEvidence: new Map([
+        [
+          "google_main",
+          {
+            sourceUrl: "https://museum.example/visit",
+            lines: [
+              "Exhibitions and visitor facilities; no directly applicable admission amount is published.",
+            ],
+          },
+        ],
+      ]),
+    });
+    expect(providerJson).toHaveBeenCalledOnce();
+    expect(consumePlanningQuota).toHaveBeenCalledOnce();
+    const prompt = requestBody().messages[0].content;
+    expect(prompt).toContain(
+      "give a typical local planning allowance based on the destination and activity category",
+    );
+    expect(prompt).toContain(
+      "Missing venue details or a published price alone are not reasons to return null",
+    );
+    const input = JSON.parse(requestBody().messages[1].content);
+    expect(input.destination).toBe(trip.input.destination);
+    expect(
+      input.items.map((item: { id: string; category: string }) => ({
+        id: item.id,
+        category: item.category,
+      })),
+    ).toEqual([
+      { id: "e1", category: "museum" },
+      { id: "e2", category: "museum" },
+      { id: "e3", category: "museum" },
+    ]);
+    const main = result.days[0].activities[0];
+    const estimates = [main, ...main.alternatives!].map((place) => place.priceEstimate);
+    expect(estimates.map((estimate) => estimate?.min)).toEqual([2400, 1200, 1800]);
+    expect(estimates.map((estimate) => estimate?.scope)).toEqual([
+      "official-website",
+      "city-category",
+      "city-category",
+    ]);
+    for (const estimate of estimates)
+      expect(estimate).toMatchObject({
+        max: estimate!.min,
+        currency: "USD",
+        method: "ai",
+        basis: "person",
+      });
+    expect(itinerarySchema.safeParse(result).success).toBe(true);
+  });
+
   it("uses independent website context for every category in the same estimate batch", async () => {
     const activities = [
       stop("museum", { category: "museum" }),
@@ -956,6 +1025,52 @@ describe("missing itinerary price enrichment", () => {
     expect(process.env).toEqual(env);
   });
 
+  it("prices all eight mains ahead of their 24 alternatives without changing traversal aliases when the later batch fails", async () => {
+    const trip = fixture(
+      Array.from({ length: 8 }, (_, index) =>
+        stop(`main_${index}`, {
+          alternatives: Array.from({ length: 3 }, (_, option) =>
+            alternative(`option_${index}_${option}`),
+          ),
+        }),
+      ),
+    );
+    vi.mocked(providerJson)
+      .mockImplementationOnce(async (_url, options) => {
+        const items: { id: string }[] = JSON.parse(
+          JSON.parse(String(options?.body)).messages[1].content,
+        ).items;
+        return completion(
+          items.map(({ id }) => ({ id, amount: Number(id.slice(1)) * 100, basis: "person" })),
+        ) as never;
+      })
+      .mockRejectedValue(new Error("sensitive later batch failure"));
+    const result = await enrichMissingPrices(trip);
+    const mainAliases = Array.from({ length: 8 }, (_, index) => `e${index * 4 + 1}`);
+    const alternativeAliases = Array.from({ length: 32 }, (_, index) => `e${index + 1}`).filter(
+      (id) => !mainAliases.includes(id),
+    );
+    const firstBatchIds = [...mainAliases, ...alternativeAliases.slice(0, 16)];
+    expect(providerJson).toHaveBeenCalledTimes(2);
+    expect(consumePlanningQuota).toHaveBeenCalledTimes(2);
+    expect(requestedItems(0).map((item) => item.id)).toEqual(firstBatchIds);
+    expect(requestedItems(1).map((item) => item.id)).toEqual(alternativeAliases.slice(16));
+    const mains = result.days[0].activities;
+    expect(mains.map((place) => place.priceEstimate?.min)).toEqual(
+      mainAliases.map((id) => Number(id.slice(1)) * 100),
+    );
+    mains.forEach((place, index) =>
+      place.alternatives!.forEach((option, optionIndex) => {
+        const alias = `e${index * 4 + optionIndex + 2}`;
+        expect(option.priceEstimate?.min).toBe(
+          firstBatchIds.includes(alias) ? Number(alias.slice(1)) * 100 : undefined,
+        );
+      }),
+    );
+    expect(result.limitations).toEqual([expect.stringContaining("could not be estimated")]);
+    expect(JSON.stringify(result.limitations)).not.toContain("sensitive");
+  });
+
   it("limits requests to 24 unique items per batch with bounded tokens", async () => {
     const result = await enrichMissingPrices(
       fixture(Array.from({ length: 25 }, (_, index) => stop(String(index)))),
@@ -986,8 +1101,27 @@ describe("missing itinerary price enrichment", () => {
     expect(JSON.stringify(result.limitations)).not.toContain("sensitive");
   });
 
+  it("applies a well-formed returned subset while leaving omitted known aliases unknown without retrying", async () => {
+    const trip = fixture([stop("omitted"), stop("returned")]);
+    vi.mocked(providerJson).mockResolvedValue(
+      completion([{ id: "e2", amount: 1900, basis: "person" }]),
+    );
+    const result = await enrichMissingPrices(trip);
+    expect(result.days[0].activities[0].priceEstimate).toBeUndefined();
+    expect(result.days[0].activities[0].cost).toBeNull();
+    expect(result.days[0].activities[1].priceEstimate).toMatchObject({
+      min: 1900,
+      max: 1900,
+      currency: "USD",
+      basis: "person",
+      scope: "city-category",
+    });
+    expect(result.limitations).toEqual([expect.stringContaining("could not be estimated")]);
+    expect(providerJson).toHaveBeenCalledOnce();
+    expect(consumePlanningQuota).toHaveBeenCalledOnce();
+  });
+
   it.each([
-    [{ id: "e1", amount: 1000, basis: "person" }],
     [
       { id: "e1", amount: 1000, basis: "person" },
       { id: "e1", amount: 2000, basis: "person" },
@@ -1016,16 +1150,13 @@ describe("missing itinerary price enrichment", () => {
       { id: "e1", amount: 1000, basis: "person" },
       { id: "e2", amount: 2000, basis: "person", currency: "EUR" },
     ],
-  ])(
-    "rejects a malformed or incomplete whole batch without applying partial prices (%#)",
-    async (...items) => {
-      vi.mocked(providerJson).mockResolvedValue(completion(items));
-      const result = await enrichMissingPrices(fixture([stop("a"), stop("b")]));
-      expect(result.days[0].activities.every((activity) => !activity.priceEstimate)).toBe(true);
-      expect(result.limitations).toHaveLength(1);
-      expect(providerJson).toHaveBeenCalledOnce();
-    },
-  );
+  ])("rejects a malformed whole batch without applying partial prices (%#)", async (...items) => {
+    vi.mocked(providerJson).mockResolvedValue(completion(items));
+    const result = await enrichMissingPrices(fixture([stop("a"), stop("b")]));
+    expect(result.days[0].activities.every((activity) => !activity.priceEstimate)).toBe(true);
+    expect(result.limitations).toHaveLength(1);
+    expect(providerJson).toHaveBeenCalledOnce();
+  });
 
   it.each(["missing-key", "paid-model", "invalid-base", "invalid-privacy"])(
     "keeps the trip usable for %s configuration",

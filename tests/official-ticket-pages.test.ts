@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import type { IncomingMessage, ClientRequest } from "node:http";
 import type { RequestOptions } from "node:https";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ vi.mock("node:https", () => ({ request: mocks.request }));
 
 type Fixture = {
   html?: string;
+  body?: Buffer;
   status?: number;
   headers?: Record<string, string>;
   peer?: string;
@@ -67,7 +69,8 @@ beforeEach(() => {
                   complete: true,
                 });
                 callback(response as unknown as IncomingMessage);
-                if (!response.destroyed) response.end(Buffer.from(fixture.html ?? simple()));
+                if (!response.destroyed)
+                  response.end(fixture.body ?? Buffer.from(fixture.html ?? simple()));
               });
             });
             return req;
@@ -365,6 +368,237 @@ describe("safe official ticket page reading", () => {
       "Members only may enter.",
     );
   });
+
+  it("prioritizes park admission and FAQ inside the existing follow-up limit without following commercial subvenues", async () => {
+    fixtures.set("/", {
+      html: `<nav>
+      <a href="/activities">Activities</a><a href="/visit">Plan your visit</a>
+      <a href="/restaurant-menu">Restaurant menu</a><a href="/skating-prices">Skating prices</a>
+      <a href="/about">About the park</a><a href="/faq">FAQ</a><a href="/admission">Admission</a>
+      </nav><main><p>A public park beside the lake.</p></main>`,
+    });
+    const feePolicy =
+      "There is not an admission fee for the park. Fees apply to selected amenities and programs.";
+    fixtures.set("/admission", { html: `<main><p>Visitor information for the park.</p></main>` });
+    fixtures.set("/faq", { html: `<main><p>${feePolicy}</p></main>` });
+    const pages = await loadOfficialTicketPages(root, signal(), {
+      includeParkContext: true,
+      includeEstimateContext: true,
+    });
+    expect(requests.map(({ options }) => options.path)).toEqual(["/", "/admission", "/faq"]);
+    const faq = pages.find((page) => page.url.endsWith("/faq"))!;
+    expect(faq.lines).toContain(feePolicy);
+    expect(faq.estimateLines).toContain(feePolicy);
+  });
+
+  it("discovers FAQ then About before general park activities when no admission link exists", async () => {
+    fixtures.set("/", {
+      html: `<a href="/activities">Activities</a><a href="/visit">Visit</a><a href="/about">About</a><a href="/faq">Frequently asked questions</a>`,
+    });
+    fixtures.set("/faq", { html: `<main><p>No admission fee.</p></main>` });
+    fixtures.set("/about", {
+      html: `<main><p>A municipal park with walking trails and lawns.</p></main>`,
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeParkContext: true });
+    expect(requests.map(({ options }) => options.path)).toEqual(["/", "/faq", "/about"]);
+    expect(pages.some((page) => page.lines.includes("No admission fee."))).toBe(true);
+  });
+
+  it("preserves existing nonpark discovery and price/activity/visit ordering without following standalone FAQ or About", async () => {
+    fixtures.set("/", {
+      html: `<nav><a href="/faq">FAQ</a><a href="/about">About</a><a href="/visit">Visit</a><a href="/activities">Activities</a></nav>`,
+    });
+    await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true });
+    expect(requests.map(({ options }) => options.path)).toEqual(["/", "/activities", "/visit"]);
+  });
+
+  it("retains municipal park use, hours and trail evidence without confusing public hours with admission prices", async () => {
+    const description =
+      "Named one of the 2009 Great Public Spaces in America, the park protects 1,200 acres for the public's use and benefit.";
+    fixtures.set("/", {
+      html: `<main><p>${description}</p><h2>Park Hours</h2><p>Open</p><p>6:00 am-11:00 pm</p><p>Walking trails connect public park lawns and the lakefront.</p></main>`,
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), {
+      includeParkContext: true,
+      includeEstimateContext: true,
+    });
+    expect(pages[0].lines).toContain(description);
+    expect(pages[0].lines.join(" ")).toContain("Park Hours Open 6:00 am-11:00 pm");
+    expect(pages[0].estimateLines).toEqual([
+      description,
+      "Park Hours",
+      "Open",
+      "6:00 am-11:00 pm",
+      "Walking trails connect public park lawns and the lakefront.",
+    ]);
+  });
+
+  it("keeps complete general park evidence when a large facility list would overflow the usual source window", async () => {
+    const policy =
+      "There is not an admission fee for the park. Paid amenities have separate charges.";
+    const description = "This municipal park protects open space for the public's use and benefit.";
+    const facilities = Array.from(
+      { length: 146 },
+      (_, index) =>
+        `<p>A public park facility ${index} provides neighbourhood programs and recreational equipment for local families.</p>`,
+    ).join("");
+    fixtures.set("/", {
+      html: `<main><p>${description}</p><h2>Park Hours</h2><p>Open</p><p>6:00 am-11:00 pm</p><p>${policy}</p>${facilities}</main>`,
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), {
+      includeParkContext: true,
+      includeEstimateContext: true,
+    });
+    expect(pages[0].lines).toContain(description);
+    expect(pages[0].lines).toContain(policy);
+    expect(pages[0].lines.length).toBeLessThanOrEqual(80);
+    expect(pages[0].lines.every((line) => line.length <= 1200)).toBe(true);
+    expect(pages[0].lines.join("").length).toBeLessThanOrEqual(8000);
+    expect(pages[0].estimateLines!.length).toBeLessThanOrEqual(6);
+  });
+
+  it("uses the larger existing bounded allowance only for explicit park or menu requests", async () => {
+    const html = `<main><p>A municipal park with walking trails and public lawns.</p></main><!--${"x".repeat(303604)}-->`;
+    fixtures.set("/", { html });
+    expect(await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true })).toEqual(
+      [],
+    );
+    const pages = await loadOfficialTicketPages(root, signal(), {
+      includeParkContext: true,
+      includeEstimateContext: true,
+    });
+    expect(pages[0].lines).toContain("A municipal park with walking trails and public lawns.");
+    fixtures.set("/", { html: `<!--${"x".repeat(524288)}-->` });
+    expect(await loadOfficialTicketPages(root, signal(), { includeParkContext: true })).toEqual([]);
+  });
+
+  it("preserves distant paid-entry and access restrictions in compact park evidence rather than selecting only public-use text", async () => {
+    const facilities = Array.from(
+      { length: 146 },
+      (_, index) =>
+        `<p>A public park facility ${index} has recreational lawns and local programs for visitors throughout the area.</p>`,
+    ).join("");
+    fixtures.set("/", {
+      html: `<main><p>This municipal park has paths for the public's use and benefit.</p>${facilities}<p>General admission: USD 10.</p><p>Residents only may enter.</p></main>`,
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeParkContext: true });
+    expect(pages[0].lines).toContain("General admission: USD 10.");
+    expect(pages[0].lines).toContain("Residents only may enter.");
+  });
+
+  it.each(["gzip", "br"] as const)(
+    "reads a bounded %s park homepage and follows its actual same-site FAQ",
+    async (encoding) => {
+      const encode = encoding === "gzip" ? gzipSync : brotliCompressSync;
+      const body = encode(
+        Buffer.from(
+          `<nav><a href="/about">About</a><a href="/about/frequently-asked-questions">Frequently Asked Questions</a></nav><main><p>A public park in the city centre.</p></main>`,
+        ),
+      );
+      fixtures.set("/", {
+        body,
+        headers: { "content-encoding": encoding, "content-length": String(body.length) },
+      });
+      const policy =
+        "No, there is not an admission fee for the park. However, there are costs associated with selected amenities.";
+      fixtures.set("/about/frequently-asked-questions", { html: `<main><p>${policy}</p></main>` });
+      fixtures.set("/about", {
+        html: `<main><p>A municipal park with walking trails and lawns.</p></main>`,
+      });
+      expect(await loadOfficialTicketPages(root, signal(), { includeMenu: true })).toEqual([]);
+      requests.splice(0);
+      const pages = await loadOfficialTicketPages(root, signal(), {
+        includeParkContext: true,
+        includeEstimateContext: true,
+      });
+      expect(requests.map(({ options }) => options.path)).toEqual([
+        "/",
+        "/about/frequently-asked-questions",
+        "/about",
+      ]);
+      expect(
+        pages.find((page) => page.url.endsWith("frequently-asked-questions"))?.lines,
+      ).toContain(policy);
+      expect(requests[0].options.headers).toMatchObject({ "Accept-Encoding": "identity" });
+    },
+  );
+
+  it.each(["gzip", "br"] as const)(
+    "rejects %s expansion beyond the park per-page output allowance",
+    async (encoding) => {
+      const encode = encoding === "gzip" ? gzipSync : brotliCompressSync;
+      const body = encode(Buffer.from(`<p>A public park.</p><!--${"x".repeat(524288)}-->`));
+      expect(body.length).toBeLessThan(524288);
+      fixtures.set("/", { body, headers: { "content-encoding": encoding } });
+      expect(await loadOfficialTicketPages(root, signal(), { includeParkContext: true })).toEqual(
+        [],
+      );
+      expect(requests).toHaveLength(1);
+    },
+  );
+
+  it.each(["gzip", "br"] as const)(
+    "caps actual %s wire bytes before decoding without Content-Length",
+    async (encoding) => {
+      fixtures.set("/", { body: Buffer.alloc(524289), headers: { "content-encoding": encoding } });
+      expect(await loadOfficialTicketPages(root, signal(), { includeParkContext: true })).toEqual(
+        [],
+      );
+      expect(requests[0].destroy).toHaveBeenCalled();
+    },
+  );
+
+  it("shares the park aggregate decoded allowance across compressed pages", async () => {
+    const padding = `<!--${"x".repeat(390000)}-->`;
+    const html = `<main><p>A public park with walking trails.</p></main>`;
+    fixtures.set("/", {
+      body: gzipSync(
+        Buffer.from(`${html}<a href="/faq">FAQ</a><a href="/about">About</a>${padding}`),
+      ),
+      headers: { "content-encoding": "gzip" },
+    });
+    fixtures.set("/faq", {
+      body: brotliCompressSync(Buffer.from(`${html}${padding}`)),
+      headers: { "content-encoding": "br" },
+    });
+    fixtures.set("/about", {
+      body: gzipSync(Buffer.from(`${html}${padding}`)),
+      headers: { "content-encoding": "gzip" },
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeParkContext: true });
+    expect(requests).toHaveLength(3);
+    expect(pages).toHaveLength(2);
+    expect(pages.map((page) => page.url)).toEqual([root, `${root}faq`]);
+  });
+
+  it("preserves fatal character decoding after decompression", async () => {
+    fixtures.set("/", {
+      body: gzipSync(
+        Buffer.from(`<main><p>A municipal park beside the café.</p></main>`, "latin1"),
+      ),
+      headers: { "content-encoding": "gzip", "content-type": "text/html; charset=windows-1252" },
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeParkContext: true });
+    expect(pages[0].lines).toContain("A municipal park beside the café.");
+    fixtures.set("/", {
+      body: gzipSync(Buffer.from([0xc3, 0x28])),
+      headers: { "content-encoding": "gzip" },
+    });
+    expect(await loadOfficialTicketPages(root, signal(), { includeParkContext: true })).toEqual([]);
+  });
+
+  it.each(["gzip, br", "deflate", "unknown"])(
+    "still rejects unsupported or layered park encodings: %s",
+    async (encoding) => {
+      fixtures.set("/", {
+        body: gzipSync(Buffer.from(`<p>A public park.</p>`)),
+        headers: { "content-encoding": encoding },
+      });
+      expect(await loadOfficialTicketPages(root, signal(), { includeParkContext: true })).toEqual(
+        [],
+      );
+    },
+  );
 
   it("accepts a pinned public IPv6 peer and same-site HTTPS redirects", async () => {
     mocks.lookup.mockResolvedValue([{ address: "2606:4700:4700::1111", family: 6 }]);

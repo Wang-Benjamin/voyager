@@ -2,6 +2,7 @@ import "server-only";
 import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import type {
   OfficialTicketPage,
   OfficialWebsiteEvidence,
@@ -148,7 +149,7 @@ async function download(
   url: URL,
   signal: AbortSignal,
   budget: { bytes: number },
-  limits: { page: number; total: number },
+  limits: { page: number; total: number; compressed: boolean },
 ): Promise<Download> {
   signal.throwIfAborted();
   const records = await withSignal(lookup(url.hostname, { all: true, verbatim: true }), signal);
@@ -220,13 +221,19 @@ async function download(
           return;
         }
         const type = response.headers["content-type"];
-        const encoding = response.headers["content-encoding"];
+        const encodingHeader = response.headers["content-encoding"];
+        const encoding =
+          typeof encodingHeader === "string"
+            ? encodingHeader.trim().toLowerCase()
+            : encodingHeader
+              ? ""
+              : "identity";
         const length = response.headers["content-length"];
         if (
           status !== 200 ||
           typeof type !== "string" ||
           !/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(type) ||
-          (encoding && encoding !== "identity") ||
+          (encoding !== "identity" && !(limits.compressed && ["gzip", "br"].includes(encoding))) ||
           (length &&
             (!/^\d+$/.test(length) ||
               Number(length) > Math.min(limits.page, limits.total - budget.bytes)))
@@ -252,8 +259,20 @@ async function download(
         response.once("end", () => {
           try {
             signal.throwIfAborted();
+            const wire = Buffer.concat(chunks);
+            const maxOutputLength = Math.min(limits.page, limits.total - budget.bytes + bytes);
+            const decoded =
+              encoding === "gzip"
+                ? gunzipSync(wire, { maxOutputLength })
+                : encoding === "br"
+                  ? brotliDecompressSync(wire, { maxOutputLength })
+                  : wire;
+            // Charge the larger size, retaining both aggregate wire and decoded limits.
+            budget.bytes += Math.max(0, decoded.length - bytes);
+            if (decoded.length > limits.page || budget.bytes > limits.total) throw unavailable();
+            signal.throwIfAborted();
             const charset = type.match(/charset\s*=\s*["']?([^\s;"']+)/i)?.[1] ?? "utf-8";
-            const html = new TextDecoder(charset, { fatal: true }).decode(Buffer.concat(chunks));
+            const html = new TextDecoder(charset, { fatal: true }).decode(decoded);
             finish(undefined, { html });
           } catch (error) {
             finish(error);
@@ -416,8 +435,16 @@ const estimateTopic =
   /\b(?:tickets?|admission|entry|entrance|tours?|visits?|activities|activity|fees?|rates?|prices?|tariffs?|museums?|galler(?:y|ies)|exhibits?|collections?|observator(?:y|ies)|gardens?|parks?|zoos?|aquariums?|cruises?|trails?|experiences?|theat(?:re|er)|temples?|monuments?|classes|workshops?|restaurants?|dining|meals?|menus?|spa|massage|heritage|historic|sightseeing)\b|博物[馆館]|美[术術][馆館]|展示|展[览覧]|入[场場馆館园園]|[门門]票|料金|[参參][观觀]|見学|ガイド|ツアー|体[验験]|[观観]光|散策|庭園|花[园園]|公[园園]|神社|寺院|[历歴]史|文化|餐[厅廳]|料理|食事|午餐|晚餐|菜[单單]|メニュー|[开開]館/i;
 const estimateUi =
   /^(?:(?:skip(?:\s+to)?|click|tap|press|sign\s+(?:in|up)|log\s+in|subscribe|newsletter|cookies?|accept\s+all|reject\s+all|select|choose|search|book\s+now|buy\s+tickets?|read\s+more|learn\s+more|view\s+menu|back\s+to|open\s+menu|close\s+menu|all\s+rights\s+reserved|privacy\s+policy|terms\s+(?:of|and)|loading|enable\s+javascript)\b|本文へ|メインコンテンツへ|クリック|ログイン|会員登録|ニュースレター|プライバシー|利用規約|メニューを[开開]く|読み込み|[请請]点[击擊]|[请請][选選][择擇]|登[录錄]|[隐隱]私政策|[订訂][阅閱]|接受所有|同意所有|[关關][闭閉]菜[单單]|正在加[载載])/i;
-const publicAccess =
+const publicVisitorContext =
   /\b(?:free\s+(?:admission|entry|entrance|access|visits?|to\s+(?:visit|view|enter))|(?:admission|entry|entrance)\s*[:–—-]?\s*(?:is\s+)?free|(?:open|accessible)\s+to\s+(?:the\s+)?public|public(?:ly accessible)?\s+(?:art|sculptures?|plaza|square)|public\s+is\s+welcome\s+to\s+(?:visit|view|enjoy)|outdoor\s+(?:art|sculptures?|monuments?)|sidewalk\s+(?:markers?|monuments?))\b|入[場館園]無料|無料で見学|一般公開|免[费費](?:入[场場馆館]|[参參][观觀]|[开開]放|游[览覽])|公共(?:艺术|藝術|彫刻|广场|廣場)/i;
+const noEntryFee =
+  /\b(?:there\s+is\s+not\s+(?:an?\s+)?(?:admission|entry|entrance)\s+fee|no\s+(?:general\s+)?(?:admission|entry|entrance)\s+(?:fees?|charges?)|no\s+(?:fee|charge)\s+to\s+(?:enter|visit)\s+(?:the\s+)?park)\b/i;
+const parkContext =
+  /\b(?:(?:public|municipal|city)\s+parks?|public(?:['’]s)?\s+(?:use(?:\s+and\s+benefit)?|spaces?)|park\s+hours|(?:park|walking|hiking|nature)\s+(?:trails?|paths?)|parks?\s+(?:is\s+|are\s+)?(?:open|accessible))\b/i;
+const publicAccess = new RegExp(
+  `${publicVisitorContext.source}|${noEntryFee.source}|${parkContext.source}`,
+  "i",
+);
 const visitorFeeHeading =
   /^(?:(?:(?:general|regular|standard|adult|museum)\s+)*(?:admission|entry|entrance)|visitor(?:\s+(?:admission|entry))?)(?:\s+(?:fees?|prices?|charges?))?\s*[:–—-]?$|^(?:入[場館園]料|[门門]票|票[价價]|入[场場][费費])\s*[:：]?$/i;
 const freeLabel = /^(?:free|no\s+(?:admission\s+)?charge|無料|免[费費])\s*[.!。]?$/i;
@@ -443,6 +470,14 @@ function estimateExcerpts(lines: string[]) {
       const line = clean(value);
       const topic = estimateTopic.test(line);
       const publicContext = publicAccess.test(line);
+      const parkHours = [index - 2, index - 1, index].some(
+        (start) =>
+          /^park\s+hours\s*[:：]?$/i.test(clean(lines[start] ?? "")) &&
+          /^open\s*[:：]?$/i.test(clean(lines[start + 1] ?? "")) &&
+          /\b(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|dawn|dusk|sunrise|sunset)\b/i.test(
+            lines[start + 2] ?? "",
+          ),
+      );
       const freePair =
         (freeLabel.test(line) && visitorFeeHeading.test(clean(lines[index - 1] ?? ""))) ||
         (visitorFeeHeading.test(line) && freeLabel.test(clean(lines[index + 1] ?? "")));
@@ -453,15 +488,16 @@ function estimateExcerpts(lines: string[]) {
           line,
         );
       if (
-        (line.length < 8 && !freePair) ||
+        (line.length < 8 && !freePair && !parkHours) ||
         line.length > 1200 ||
         line === "[Unrelated page content omitted]" ||
         estimateUi.test(line) ||
-        !/[\p{L}]{3}/u.test(line) ||
+        (!/[\p{L}]{3}/u.test(line) && !parkHours) ||
         (!topic &&
           !price &&
           !publicContext &&
           !freePair &&
+          !parkHours &&
           !cjkDescription &&
           line.split(" ").length < 7) ||
         seen.has(line.toLowerCase())
@@ -482,16 +518,55 @@ function estimateExcerpts(lines: string[]) {
           index,
           score: freePair
             ? 9
-            : (publicContext ? 5 : 0) +
-              (price ? 4 : 0) +
-              (topic ? 2 : 0) +
-              (line.length >= 35 ? 1 : 0),
+            : parkHours
+              ? 8
+              : (publicContext ? 5 : 0) +
+                (price ? 4 : 0) +
+                (topic ? 2 : 0) +
+                (line.length >= 35 ? 1 : 0),
         },
       ];
     })
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .slice(0, 6)
     .sort((a, b) => a.index - b.index);
+}
+
+function compactParkEvidence(lines: string[]) {
+  const policy =
+    /\b(?:admission|entry|entrance|access|(?:members?|residents?)\s+only|private\s+(?:property|grounds)|(?:tickets?|reservations?)\s+(?:are\s+)?required)\b/i;
+  if (lines.filter((line) => policy.test(line)).length > 6) return [];
+  const anchors = lines
+    .flatMap((line, index) => {
+      if (!publicAccess.test(line) && !policy.test(line)) return [];
+      const score = policy.test(line)
+        ? 4
+        : noEntryFee.test(line) || /\bpublic(?:['’]s)?\s+(?:use|spaces?)\b/i.test(line)
+          ? 3
+          : /^park\s+hours\b/i.test(line)
+            ? 2
+            : 1;
+      return [{ index, score }];
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, 6);
+  const selected = new Set<number>();
+  for (const { index } of anchors)
+    for (let i = Math.max(0, index - 1); i <= Math.min(lines.length - 1, index + 3); i++)
+      selected.add(i);
+  const evidence: string[] = [];
+  let previous = -1;
+  for (const index of [...selected].sort((a, b) => a - b)) {
+    const line = lines[index];
+    if (previous >= 0 && index > previous + 1) evidence.push("[Unrelated page content omitted]");
+    const excerpts = line.length <= 1200 ? [line] : publicAccessSentences(line, 1200);
+    for (const [part, excerpt] of excerpts.entries()) {
+      if (part) evidence.push("[Unrelated page content omitted]");
+      evidence.push(excerpt);
+    }
+    previous = index;
+  }
+  return evidence.length <= 80 && evidence.join("").length <= 8000 ? evidence : [];
 }
 
 /** Independent excerpts support estimates, not a verified published price. */
@@ -536,6 +611,7 @@ function documentData(
   site: string,
   includeMenu: boolean,
   includeEstimateContext: boolean,
+  includeParkContext: boolean,
 ) {
   const lines: string[] = [];
   const menuLines: string[] = [];
@@ -629,16 +705,32 @@ function documentData(
           const label = clean(anchor.text);
           const evidence = `${label} ${decode(link.pathname)}`;
           if (
-            (venuePrice.test(evidence) || (includeMenu && /\bfood\b/i.test(evidence))) &&
+            (venuePrice.test(evidence) ||
+              (includeParkContext &&
+                /\b(?:faqs?|frequently[\s_-]+asked[\s_-]+questions|about)\b/i.test(evidence)) ||
+              (includeMenu && /\bfood\b/i.test(evidence))) &&
             !/\b(?:shop|donat|member|privacy|login|hotel|cart)\b/i.test(evidence) &&
+            !(
+              includeParkContext &&
+              /\b(?:restaurants?|cafes?|dining|menus?|food|golf|skating|rentals?|climbing|zoo)\b/i.test(
+                evidence,
+              )
+            ) &&
             !/\.(?:pdf|jpe?g|png|gif|webp|zip|docx?)(?:$|\/)/i.test(link.pathname)
           )
             links.push({
               url: link,
-              score:
-                /ticket|admission|pric|tarif|billet|ingresso|entrada|menu|fees?\b|rates?\b|\bfood\b/i.test(
-                  evidence,
-                )
+              score: includeParkContext
+                ? /ticket|admission|billet|ingresso|entrada/i.test(evidence)
+                  ? 4
+                  : /\b(?:faqs?|frequently[\s_-]+asked[\s_-]+questions)\b/i.test(evidence)
+                    ? 3
+                    : /\babout\b/i.test(evidence)
+                      ? 2
+                      : 1
+                : /ticket|admission|pric|tarif|billet|ingresso|entrada|menu|fees?\b|rates?\b|\bfood\b/i.test(
+                      evidence,
+                    )
                   ? 3
                   : /dining|meal|activit|experience|service/i.test(evidence)
                     ? 2
@@ -765,7 +857,7 @@ function documentData(
     menuEvidence.every((line) => line.length <= 1200) &&
     menuEvidence.join("").length <= 16000;
   return {
-    lines: bounded ? evidence : [],
+    lines: bounded ? evidence : includeParkContext ? compactParkEvidence(lines) : [],
     ...(includeMenu && boundedMenu && menuEvidence.length ? { menuLines: menuEvidence } : {}),
     ...(includeEstimateContext && estimateLines.length
       ? {
@@ -786,7 +878,11 @@ function documentData(
 export async function loadOfficialTicketPages(
   website: string,
   signal: AbortSignal,
-  options: { includeMenu?: boolean; includeEstimateContext?: boolean } = {},
+  options: {
+    includeMenu?: boolean;
+    includeEstimateContext?: boolean;
+    includeParkContext?: boolean;
+  } = {},
 ): Promise<OfficialTicketPage[]> {
   signal.throwIfAborted();
   const deadline = new AbortController();
@@ -794,8 +890,9 @@ export async function loadOfficialTicketPages(
   const combined = AbortSignal.any([signal, deadline.signal]);
   const budget = { bytes: 0 };
   const limits = {
-    page: options.includeMenu ? pageBytes * 2 : pageBytes,
-    total: options.includeMenu ? totalBytes * 2 : totalBytes,
+    page: options.includeMenu || options.includeParkContext ? pageBytes * 2 : pageBytes,
+    total: options.includeMenu || options.includeParkContext ? totalBytes * 2 : totalBytes,
+    compressed: Boolean(options.includeParkContext),
   };
   const pages: OfficialTicketPage[] = [];
   try {
@@ -827,6 +924,7 @@ export async function loadOfficialTicketPages(
             site,
             Boolean(options.includeMenu),
             Boolean(options.includeEstimateContext),
+            Boolean(options.includeParkContext),
           );
           if (data.lines.length || data.menuLines?.length || data.estimateLines?.length)
             pages.push({

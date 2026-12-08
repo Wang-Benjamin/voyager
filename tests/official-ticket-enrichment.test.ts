@@ -252,6 +252,55 @@ describe("automatic official admission price enrichment", () => {
     );
     expect(vi.mocked(officialTicketPrice).mock.calls[1][2]).not.toHaveProperty("freeVisitContext");
   });
+
+  it("uses park access evidence for the grounds and keeps booked attractions in a separate lookup", async () => {
+    vi.mocked(officialTicketPrice).mockImplementation(async (_id, _date, options) => {
+      if (!options.freeVisitContext?.parkVisit) return found(2400);
+      return {
+        status: "found",
+        price: {
+          amount: 0,
+          freeVisit: "admission",
+          currency: options.freeVisitContext.currency,
+          evidence: "There is no admission fee for the park.",
+          sourceUrl: "https://official.example/faq",
+          checkedAt,
+        },
+      };
+    });
+    const trip = fixture([
+      stop("grounds", {
+        googlePlaceId: "google-park",
+        name: "Riverside Park",
+        description: "Walk the public paths.",
+        category: "nature",
+        alternatives: [
+          alternative("another-park", {
+            name: "Heritage Park",
+            category: "nature",
+            recommendationReason: "Another outdoor park option.",
+          }),
+          alternative("rink", { name: "Riverside Park Skating Ribbon", category: "nature" }),
+        ],
+      }),
+      stop("facility", {
+        googlePlaceId: "google-park",
+        name: "Riverside Park",
+        description: "Go ice skating.",
+        category: "nature",
+      }),
+    ]);
+    const priced = await enrichOfficialTicketPrices(trip);
+    const [grounds, facility] = priced.days[0].activities;
+    expect(grounds.officialTicket).toMatchObject({ amount: 0, freeVisit: "admission" });
+    expect(grounds.alternatives![0].officialTicket).toMatchObject({
+      amount: 0,
+      freeVisit: "admission",
+    });
+    expect(grounds.alternatives![1].officialTicket).toMatchObject({ amount: 2400 });
+    expect(facility.officialTicket).toMatchObject({ amount: 2400 });
+    expect(facility.officialTicket).not.toHaveProperty("freeVisit");
+  });
   it("verifies each visit date but passes one request-owned page cache across dates", async () => {
     const trip = fixture();
     const nextDay = makeDemoTrip(defaultTripInput())!.days[1];
