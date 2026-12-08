@@ -1,4 +1,4 @@
-import { test, expect, type Page, type BrowserContext } from "@playwright/test";
+import { test as base, expect, type Page, type BrowserContext } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { randomUUID } from "node:crypto";
 import { defaultTripInput, makeDemoTrip } from "../../src/lib/domain/demo";
@@ -6,21 +6,22 @@ import { clock, localDate, minutes, toItinerary } from "../../src/lib/domain/iti
 import { dateAfter, localToday } from "../../src/lib/domain/planning";
 import { type Itinerary, type Plan } from "../../src/lib/domain/schema";
 
+const test = base.extend({
+  extraHTTPHeaders: async ({ extraHTTPHeaders }, provideHeaders) => {
+    // Keep independent tests from sharing localhost's per-IP authentication allowance.
+    // All browser contexts within one test still share the same simulated client IP.
+    const address = randomUUID().replaceAll("-", "").match(/.{4}/g)!.slice(0, 6).join(":");
+    await provideHeaders({ ...extraHTTPHeaders, "X-Forwarded-For": `2001:db8:${address}` });
+  },
+});
+
 const unique = () => `Traveler_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
 async function register(context: BrowserContext, username = unique()) {
-  // Each synthetic account gets a distinct client address so fixture setup does not
-  // spend the shared browser sign-in rate limit used by the real auth flows.
-  const client = randomUUID().replaceAll("-", "").slice(0, 24).match(/.{4}/g)!.join(":");
   const response = await context.request.post("/api/auth", {
-    headers: { "X-Forwarded-For": `2001:db8:${client}` },
     data: { username, email: `${username}@example.test`, password: "Disposable-test-12345" },
   });
-  const body = await response.json();
-  expect(
-    response.ok(),
-    `Demo registration returned ${response.status()} ${body.error?.code ?? ""}`,
-  ).toBeTruthy();
-  return body.profile as { uid: string; username: string };
+  await expect(response, "Demo registration should succeed").toBeOK();
+  return (await response.json()).profile as { uid: string; username: string };
 }
 async function saveFixture(context: BrowserContext, title?: string) {
   const itinerary = makeDemoTrip(defaultTripInput())!;
@@ -28,7 +29,7 @@ async function saveFixture(context: BrowserContext, title?: string) {
   const response = await context.request.post("/api/plans", {
     data: { itinerary, mutationId: randomUUID() },
   });
-  expect(response.ok()).toBeTruthy();
+  await expect(response).toBeOK();
   return (await response.json()).plan as Plan;
 }
 async function fillTrip(page: Page) {

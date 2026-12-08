@@ -199,7 +199,7 @@ export async function googleDetails(activity: Activity, reviews: boolean): Promi
     reviews ? "google_reviews" : "google_details",
     limit(
       reviews ? "GOOGLE_PLACES_REVIEWS_MONTHLY_LIMIT" : "GOOGLE_PLACES_DETAILS_MONTHLY_LIMIT",
-      700,
+      reviews ? 700 : 1000,
     ),
     "month",
   );

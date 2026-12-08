@@ -80,7 +80,7 @@ async function request(path: string, mask: string, body?: unknown, quota = "sear
   const key = required("GOOGLE_MAPS_SERVER_API_KEY");
   const ceiling =
     quota === "details"
-      ? limit("GOOGLE_PLACES_DETAILS_MONTHLY_LIMIT", 700)
+      ? limit("GOOGLE_PLACES_DETAILS_MONTHLY_LIMIT", 1000)
       : quota === "autocomplete"
         ? limit("GOOGLE_AUTOCOMPLETE_MONTHLY_LIMIT", 1000)
         : limit("GOOGLE_PLACES_SEARCH_MONTHLY_LIMIT", 700);

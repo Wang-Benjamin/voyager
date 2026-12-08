@@ -1,4 +1,4 @@
-import { beforeAll, afterAll, describe, expect, it } from "vitest";
+import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,6 +56,31 @@ afterAll(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 describe("authenticated plan boundaries", () => {
+  it("limits authentication per IP and allows requests again after the minute resets", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-07T21:32:10Z"));
+    const signIn = (ip: string) =>
+      request(
+        "auth",
+        "POST",
+        { email: "missing@example.test", password: "Disposable-test-12345" },
+        "",
+        "http://localhost:3000",
+        { "X-Forwarded-For": ip },
+      );
+    try {
+      for (let attempt = 0; attempt < 10; attempt++)
+        expect((await signIn("2001:db8::1")).status).toBe(401);
+      const limited = await signIn("2001:db8::1");
+      expect(limited.status).toBe(429);
+      expect(await limited.json()).toMatchObject({ error: { code: "QUOTA_REACHED" } });
+      expect((await signIn("2001:db8::2")).status).toBe(401);
+      vi.setSystemTime(new Date("2026-12-07T21:33:10Z"));
+      expect((await signIn("2001:db8::1")).status).toBe(401);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("rejects past generation dates and supports real progress events", async () => {
     expect(
       (
