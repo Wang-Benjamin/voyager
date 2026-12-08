@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useRef, useState } from "react";
-import { KeyRound, Pencil, UserRound } from "lucide-react";
+import { Check, KeyRound, Pencil, UserRound, X } from "lucide-react";
 import { initial, usernameSchema } from "@/lib/domain/schema";
 import { api, readableError } from "@/lib/client/api";
 import { useSession, useNotify } from "./providers";
@@ -86,18 +86,24 @@ export function Account() {
         <span className="avatar avatar-large" aria-hidden="true">
           {initial(profile.username)}
         </span>
+        <p className="account-email" title={profile.email}>
+          {profile.email}
+        </p>
         <div className="account-profile-controls">
           {username === null ? (
-            <Button
-              ref={focusEditButton}
-              className="account-username-button"
-              variant="secondary"
-              aria-label={`Edit username: ${profile.username}`}
-              onClick={() => setUsername(profile.username)}
-            >
+            <div className="account-username-display">
               <span>{profile.username}</span>
-              <Pencil size={17} aria-hidden="true" />
-            </Button>
+              <button
+                type="button"
+                ref={focusEditButton}
+                className="icon-button account-username-action"
+                aria-label={`Edit username: ${profile.username}`}
+                title="Edit username"
+                onClick={() => setUsername(profile.username)}
+              >
+                <Pencil size={17} aria-hidden="true" />
+              </button>
+            </div>
           ) : (
             <form
               className="account-username-editor"
@@ -114,26 +120,52 @@ export function Account() {
                 }
               }}
             >
-              <Input
-                className="account-username-input"
-                ref={focusUsernameInput}
-                aria-label="Username"
-                aria-invalid={Boolean(error)}
-                aria-describedby={
-                  error ? "username-edit-help username-edit-error" : "username-edit-help"
-                }
-                value={username}
-                onChange={(event) => {
-                  setUsername(event.target.value);
-                  setError("");
-                }}
-                autoComplete="username"
-                enterKeyHint="done"
-                maxLength={24}
-                readOnly={busy}
-              />
+              <div className="account-username-row">
+                <Input
+                  className="account-username-input"
+                  ref={focusUsernameInput}
+                  aria-label="Username"
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={
+                    error ? "username-edit-help username-edit-error" : "username-edit-help"
+                  }
+                  value={username}
+                  onChange={(event) => {
+                    setUsername(event.target.value);
+                    setError("");
+                  }}
+                  autoComplete="username"
+                  enterKeyHint="done"
+                  maxLength={24}
+                  readOnly={busy}
+                />
+                <button
+                  type="submit"
+                  className="icon-button account-username-action"
+                  aria-label="Save username"
+                  title="Save username"
+                  disabled={busy}
+                >
+                  {busy ? (
+                    <Spinner label="Saving username" />
+                  ) : (
+                    <Check size={20} aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="icon-button account-username-action"
+                  aria-label="Cancel username edit"
+                  title="Cancel username edit"
+                  onClick={closeUsernameEditor}
+                  disabled={busy}
+                >
+                  <X size={20} aria-hidden="true" />
+                </button>
+              </div>
               <span id="username-edit-help" className="sr-only">
-                Press Enter to save or Escape to cancel.
+                Click the check mark or press Enter to save. Click the close sign or press Escape to
+                cancel.
               </span>
               {error ? (
                 <p id="username-edit-error" className="field-error" role="alert">

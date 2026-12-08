@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, type ComponentProps } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import { CalendarDays } from "lucide-react";
 import { DayPicker } from "react-day-picker";
 import { enUS } from "react-day-picker/locale";
 import "react-day-picker/style.css";
 import { dateSchema } from "@/lib/domain/schema";
 import { localToday } from "@/lib/domain/planning";
-import { Input, Modal } from "./ui";
+import { Input } from "./ui";
 
 function toIsoDate(value: string) {
   const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value.trim());
@@ -78,38 +79,48 @@ export function TripDateInput({
           onBlur?.(event);
         }}
       />
-      <button
-        className="icon-button trip-date-trigger"
-        type="button"
-        aria-label={`Choose ${label.toLowerCase()}`}
-        aria-haspopup="dialog"
-        disabled={props.disabled}
-        onClick={() => setOpen(true)}
-      >
-        <CalendarDays size={18} aria-hidden="true" />
-      </button>
-      {open ? (
-        <Modal title={`Choose ${label.toLowerCase()}`} onClose={() => setOpen(false)}>
-          <DayPicker
-            className="trip-calendar"
-            locale={enUS}
-            mode="single"
-            required
-            autoFocus
-            selected={selected}
-            defaultMonth={selected ?? first}
-            startMonth={first}
-            endMonth={last}
-            disabled={last ? [{ before: first }, { after: last }] : { before: first }}
-            onSelect={(day) => {
-              if (!day) return;
-              onValueChange(localToday(day));
-              setDraft(null);
-              setOpen(false);
-            }}
-          />
-        </Modal>
-      ) : null}
+      <Popover.Root open={open} onOpenChange={setOpen}>
+        <Popover.Trigger asChild>
+          <button
+            className="icon-button trip-date-trigger"
+            type="button"
+            aria-label={`Choose ${label.toLowerCase()}`}
+            disabled={props.disabled}
+          >
+            <CalendarDays size={18} aria-hidden="true" />
+          </button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content
+            className="trip-date-popover"
+            aria-label={`Choose ${label.toLowerCase()}`}
+            side="bottom"
+            align="end"
+            sideOffset={10}
+            collisionPadding={12}
+            hideWhenDetached
+          >
+            <DayPicker
+              className="trip-calendar"
+              locale={enUS}
+              mode="single"
+              required
+              autoFocus
+              selected={selected}
+              defaultMonth={selected ?? first}
+              startMonth={first}
+              endMonth={last}
+              disabled={last ? [{ before: first }, { after: last }] : { before: first }}
+              onSelect={(day) => {
+                if (!day) return;
+                onValueChange(localToday(day));
+                setDraft(null);
+                setOpen(false);
+              }}
+            />
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
     </div>
   );
 }

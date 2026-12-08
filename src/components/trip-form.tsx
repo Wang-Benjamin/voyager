@@ -256,18 +256,18 @@ export function TripForm({ onGenerated }: { onGenerated: (trip: Itinerary) => vo
                   )}
                 />
               </Field>
+              <fieldset className="budget-basis">
+                <legend className="sr-only">Budget applies to</legend>
+                <label>
+                  <input type="radio" value="group" {...register("budgetBasis")} />
+                  Whole group
+                </label>
+                <label>
+                  <input type="radio" value="person" {...register("budgetBasis")} />
+                  Per person
+                </label>
+              </fieldset>
             </div>
-            <fieldset className="budget-basis">
-              <legend className="sr-only">Budget applies to</legend>
-              <label>
-                <input type="radio" value="group" {...register("budgetBasis")} />
-                Whole group
-              </label>
-              <label>
-                <input type="radio" value="person" {...register("budgetBasis")} />
-                Per person
-              </label>
-            </fieldset>
             <fieldset className="interest-section">
               <legend>What do you enjoy?</legend>
               <div className="interest-options">
