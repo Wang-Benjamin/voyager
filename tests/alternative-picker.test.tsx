@@ -297,6 +297,78 @@ describe("single-stop alternative picker", () => {
     expect(network).not.toHaveBeenCalled();
   });
 
+  it("shows an official-menu estimate with a separate source link while preserving selection and preview", () => {
+    const { props, current, onAccept } = fixture();
+    const option = current.alternatives![0];
+    option.cost = null;
+    option.costRange = null;
+    option.priceLevel = null;
+    option.costStatus = "unknown";
+    option.priceEstimate = {
+      min: 1800,
+      max: 1800,
+      currency: "EUR",
+      basis: "person",
+      estimatedAt: "2026-12-07T00:00:00Z",
+      method: "ai",
+      scope: "official-menu",
+      sourceUrl: "https://restaurant.example/menu",
+    };
+    render(<AlternativePicker {...props} />);
+    const radio = screen.getByRole("radio", { name: option.name }) as HTMLInputElement;
+    const card = within(radio.closest("li")!);
+    expect(card.getByText("€36.00 menu estimate · group of 2", { exact: true })).toBeTruthy();
+    expect(card.getByText(/Estimates one meal per person from the official menu/)).toBeTruthy();
+    expect(card.getByText(/Tax and tip are not included in this estimate/)).toBeTruthy();
+    expect(card.queryByText(/Rough estimate based on the city/)).toBeNull();
+    const source = card.getByRole("link", { name: "View official menu" });
+    expect(source.getAttribute("href")).toBe("https://restaurant.example/menu");
+    expect(source.closest("label")).toBeNull();
+    fireEvent.click(source);
+    expect(radio.checked).toBe(false);
+    fireEvent.click(radio);
+    expect(screen.getByRole("region", { name: "Replacement preview" })).toBeTruthy();
+    expect(onAccept).not.toHaveBeenCalled();
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("shows a website group estimate and source outside the alternative's radio label", () => {
+    const { props, current, onAccept } = fixture();
+    const option = current.alternatives![0];
+    Object.assign(option, {
+      cost: null,
+      costRange: null,
+      priceLevel: null,
+      costStatus: "unknown",
+      priceEstimate: {
+        min: 1800,
+        max: 1800,
+        currency: "EUR",
+        basis: "group",
+        estimatedAt: "2026-12-07T00:00:00Z",
+        method: "ai",
+        scope: "official-website",
+        sourceUrl: "https://activity.example/prices",
+      },
+    });
+    render(<AlternativePicker {...props} />);
+    const radio = screen.getByRole("radio", { name: option.name }) as HTMLInputElement;
+    const card = within(radio.closest("li")!);
+    expect(card.getByText("€18.00 website estimate · group of 2", { exact: true })).toBeTruthy();
+    expect(card.getByText("Estimate based on information from the official website.")).toBeTruthy();
+    expect(card.queryByText(/Rough estimate based on the city/)).toBeNull();
+    expect(card.queryByText(/Tax and tip/)).toBeNull();
+    const source = card.getByRole("link", { name: "View official website" });
+    expect(source.getAttribute("href")).toBe("https://activity.example/prices");
+    expect(source.closest("label")).toBeNull();
+    fireEvent.click(source);
+    expect(radio.checked).toBe(false);
+    fireEvent.click(radio);
+    expect(screen.getByRole("region", { name: "Replacement preview" })).toBeTruthy();
+    expect(onAccept).not.toHaveBeenCalled();
+    expect(network).not.toHaveBeenCalled();
+  });
+
   it("reuses the existing Google cover request and keeps image clicks separate from selection", async () => {
     const { props, current, onAccept } = fixture();
     const option = current.alternatives![0];

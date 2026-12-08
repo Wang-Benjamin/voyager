@@ -37,6 +37,26 @@ const ai: PriceEstimate = {
   method: "ai",
   scope: "city-category",
 };
+const menu: PriceEstimate = {
+  min: 1800,
+  max: 1800,
+  currency: "EUR",
+  basis: "person",
+  estimatedAt: "2026-12-07T00:00:00.000Z",
+  method: "ai",
+  scope: "official-menu",
+  sourceUrl: "https://restaurant.example/menu",
+};
+const website: PriceEstimate = {
+  min: 4200,
+  max: 4200,
+  currency: "EUR",
+  basis: "group",
+  estimatedAt: ai.estimatedAt,
+  method: "ai",
+  scope: "official-website",
+  sourceUrl: "https://activity.example/prices",
+};
 const googleSource = {
   provider: "google" as const,
   id: "primary-google",
@@ -100,6 +120,46 @@ afterEach(async () => {
 });
 
 describe("independent AI price estimates and nonrecursive alternatives", () => {
+  it("accepts official-menu and website estimates on primary and alternative places while preserving legacy estimates", () => {
+    const activity = fixture().days[0].activities[0];
+    expect(priceEstimateSchema.parse(ai)).toEqual(ai);
+    expect(activitySchema.parse({ ...activity, priceEstimate: menu }).priceEstimate).toEqual(menu);
+    expect(
+      activityAlternativeSchema.parse({ ...alternative(activity), priceEstimate: menu })
+        .priceEstimate,
+    ).toEqual(menu);
+    for (const basis of ["person", "group"] as const) {
+      const estimate = { ...website, basis };
+      expect(activitySchema.parse({ ...activity, priceEstimate: estimate }).priceEstimate).toEqual(
+        estimate,
+      );
+      expect(
+        activityAlternativeSchema.parse({ ...alternative(activity), priceEstimate: estimate })
+          .priceEstimate,
+      ).toEqual(estimate);
+    }
+  });
+
+  it.each([
+    { sourceUrl: undefined },
+    { sourceUrl: "http://restaurant.example/menu" },
+    { sourceUrl: "https://user:password@restaurant.example/menu" },
+    { sourceUrl: "javascript:alert(1)" },
+    { sourceUrl: "https://restaurant.example/" + "x".repeat(2048) },
+    { basis: "group" },
+    { max: 2000 },
+  ])("rejects incomplete or unsupported menu estimate metadata: %j", (patch) => {
+    expect(priceEstimateSchema.safeParse({ ...menu, ...patch }).success).toBe(false);
+  });
+  it.each([
+    { sourceUrl: undefined },
+    { sourceUrl: "http://activity.example/prices" },
+    { sourceUrl: "https://user:password@activity.example/prices" },
+    { basis: "venue" },
+    { max: 4300 },
+  ])("rejects incomplete or unsupported website estimate metadata: %j", (patch) => {
+    expect(priceEstimateSchema.safeParse({ ...website, ...patch }).success).toBe(false);
+  });
   it("accepts old activities without recommendations or AI pricing", () => {
     const activity = fixture().days[0].activities[0];
     delete activity.alternatives;
@@ -168,6 +228,60 @@ describe("independent AI price estimates and nonrecursive alternatives", () => {
 });
 
 describe("price choice and budget totals", () => {
+  it.each(["person", "group"] as const)(
+    "labels a website %s estimate distinctly without multiplying twice or mixing currencies",
+    (basis) => {
+      const trip = fixture();
+      const activity = trip.days[0].activities[0];
+      Object.assign(activity, {
+        cost: null,
+        costStatus: "unknown",
+        priceEstimate: { ...website, basis },
+      });
+      const amount = basis === "person" ? 8400 : 4200;
+      expect(activityCostRange(activity, 2, "USD")).toEqual({
+        min: amount,
+        max: amount,
+        currency: "EUR",
+      });
+      expect(activityCostLabel(activity, 2, "USD")).toBe(
+        `${basis === "person" ? "€84.00" : "€42.00"} EUR website estimate · group of 2`,
+      );
+      expect(totals(trip)).toMatchObject({ total: 0, unknown: 1 });
+      trip.input.currency = "EUR";
+      expect(totals(trip)).toMatchObject({ total: amount, totalMax: amount, unknown: 0 });
+    },
+  );
+  it.each([
+    { cost: 1000, costStatus: "user" as const, expected: "user" },
+    { cost: 1000, costStatus: "source" as const, expected: "source" },
+    { costRange: { min: 1000, max: 2000, currency: "USD" }, expected: "source" },
+    { priceLevel: "PRICE_LEVEL_FREE" as const, expected: "source" },
+  ])("keeps existing usable prices ahead of a website estimate: %j", ({ expected, ...patch }) => {
+    const activity = {
+      ...fixture().days[0].activities[0],
+      cost: null,
+      costStatus: "unknown" as const,
+      priceEstimate: website,
+      ...patch,
+    };
+    expect(activityPriceSource(activity)).toBe(expected);
+    expect(activityCostLabel(activity, 2, "USD")).not.toContain("website estimate");
+  });
+  it("labels menu estimates distinctly, multiplies per-person amounts once and preserves native currency", () => {
+    const trip = fixture();
+    const activity = trip.days[0].activities[0];
+    Object.assign(activity, { cost: null, costStatus: "unknown", priceEstimate: menu });
+    expect(activityCostRange(activity, 2, "USD")).toEqual({
+      min: 3600,
+      max: 3600,
+      currency: "EUR",
+    });
+    expect(activityCostLabel(activity, 2, "USD")).toBe("€36.00 EUR menu estimate · group of 2");
+    expect(totals(trip)).toMatchObject({ total: 0, unknown: 1 });
+    trip.input.currency = "EUR";
+    expect(totals(trip)).toMatchObject({ total: 3600, totalMax: 3600, unknown: 0 });
+  });
   it("converts legacy estimate ranges to one representative amount in minor units", () => {
     expect(estimateAmount({ min: 1200, max: 2200 })).toBe(1700);
     expect(estimateAmount({ min: 1000, max: 1001 })).toBe(1001);

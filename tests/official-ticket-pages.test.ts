@@ -3,7 +3,8 @@ import { PassThrough } from "node:stream";
 import type { IncomingMessage, ClientRequest } from "node:http";
 import type { RequestOptions } from "node:https";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadOfficialTicketPages } from "@/lib/server/official-ticket-pages";
+import { loadOfficialTicketPages, websitePriceEvidence } from "@/lib/server/official-ticket-pages";
+import type { OfficialTicketPage } from "@/lib/domain/official-ticket-price";
 
 const mocks = vi.hoisted(() => ({ lookup: vi.fn(), request: vi.fn() }));
 vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
@@ -183,6 +184,114 @@ describe("safe official ticket page reading", () => {
     const fees = pages.find((page) => page.url.endsWith("/participation-fees"))!;
     expect(fees.lines).toContain("EUR 28.00");
     expect(fees.lines).toContain("Weekday rate only.");
+  });
+
+  it("keeps bounded menu titles/prices and same-site Canadian location context only when requested", async () => {
+    fixtures.set("/", {
+      html: `<nav><a href="/food/">FOOD</a><span>Lunch Prix Fixe 999</span></nav><main>Welcome</main><footer><p>130 King St West, Toronto, ON</p><p>Special burger USD 888</p></footer>`,
+    });
+    fixtures.set("/food/", {
+      html: `<main><h2>SIGNATURE ENTREES</h2><h6>Smash Burger</h6><h6>26</h6><p>Aged cheddar and burger sauce</p><h2>Water &amp; Earth</h2><h6>King Salmon</h6><h6>39</h6></main>`,
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeMenu: true });
+    expect(requests.map(({ options }) => options.path)).toEqual(["/", "/food/"]);
+    expect(pages[0].menuLines).toContain("130 King St West, Toronto, ON");
+    expect(pages[1].menuLines).toEqual([
+      "Menu section: SIGNATURE ENTREES",
+      "Menu section: Smash Burger",
+      "Menu section: 26",
+      "Aged cheddar and burger sauce",
+      "Menu section: Water & Earth",
+      "Menu section: King Salmon",
+      "Menu section: 39",
+    ]);
+    expect(JSON.stringify(pages)).not.toMatch(/999|888/);
+  });
+
+  it("raises only food HTML byte limits while retaining default non-food limits", async () => {
+    fixtures.set("/", {
+      html: `<main><h2>Mains</h2><p>Smash Burger 26 CAD</p></main><!--${"x".repeat(300000)}-->`,
+    });
+    expect(await loadOfficialTicketPages(root, signal())).toEqual([]);
+    const pages = await loadOfficialTicketPages(root, signal(), { includeMenu: true });
+    expect(pages[0].menuLines).toContain("Smash Burger 26 CAD");
+    fixtures.set("/", { html: `<!--${"x".repeat(524288)}-->` });
+    expect(await loadOfficialTicketPages(root, signal(), { includeMenu: true })).toEqual([]);
+  });
+
+  it("retains the aggregate food byte cap and bounded menu text", async () => {
+    const padding = `<!--${"x".repeat(390000)}-->`;
+    const menu = `<main><h2>Mains</h2><p>Smash Burger 26 CAD</p></main>`;
+    fixtures.set("/", {
+      html: `${menu}<a href="/food/">Food</a><a href="/menus/">Menus</a>${padding}`,
+    });
+    fixtures.set("/food/", { html: menu + padding });
+    fixtures.set("/menus/", { html: menu + padding });
+    expect(await loadOfficialTicketPages(root, signal(), { includeMenu: true })).toHaveLength(2);
+    expect(requests).toHaveLength(3);
+    fixtures.set("/", {
+      html: `<main><h2>Mains</h2>${Array(321).fill("<p>Smash Burger</p>").join("")}</main>`,
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeMenu: true });
+    expect(pages.every((page) => page.menuLines === undefined)).toBe(true);
+  });
+
+  it("optionally retains a museum description without explicit prices and excludes hidden/navigation/UI content", async () => {
+    fixtures.set("/", {
+      html: `<html><head><title>Do not use head metadata as visible evidence</title></head><body>
+      <nav><p>A museum tour from USD 999 runs across the entire city.</p></nav>
+      <main><h1>Harbour Heritage Museum</h1><p>Our collection explores the harbour's industrial heritage through restored ships and interactive galleries.</p>
+      <p>Guided tours introduce the people and technology behind the waterfront's changing landscape.</p>
+      <p hidden>Museum admission USD 888 for a private exhibit.</p>
+      <p aria-hidden="true">Museum admission USD 777 for hidden visitors.</p>
+      <p style="display:none">Museum admission USD 666 in a hidden gallery.</p>
+      <button>Book a museum tour for USD 555</button>
+      <div role="navigation"><p>A museum experience for USD 444 belongs in navigation.</p></div>
+      <p class="sr-only">Press Space to choose a museum admission of USD 333.</p>
+      <form><p>Museum visit USD 222 for a private booking.</p></form>
+      <script>museum ticket USD 111</script></main>
+      <footer><p>Visit our other museum for USD 100.</p></footer></body></html>`,
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true });
+    const evidence = websitePriceEvidence(pages);
+    expect(evidence).toEqual({
+      sourceUrl: root,
+      lines: [
+        "Harbour Heritage Museum",
+        "Our collection explores the harbour's industrial heritage through restored ships and interactive galleries.",
+        "Guided tours introduce the people and technology behind the waterfront's changing landscape.",
+      ],
+    });
+    expect(JSON.stringify(evidence)).not.toMatch(
+      /999|888|777|666|555|444|333|222|111|100|metadata/,
+    );
+    expect(requests).toHaveLength(1);
+    expect(pages[0].menuLines).toBeUndefined();
+  });
+
+  it("keeps no-price description collection opt-in and does not enlarge normal download limits", async () => {
+    const html = `<main><h1>Local Heritage Museum</h1><p>Our collection celebrates the city's craft traditions through restored tools and archival photographs.</p></main>`;
+    fixtures.set("/", { html });
+    const baseline = await loadOfficialTicketPages(root, signal());
+    expect(baseline.every((page) => page.estimateLines === undefined)).toBe(true);
+    const pages = await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true });
+    expect(pages[0].estimateLines).toContain("Local Heritage Museum");
+    expect(pages[0].lines).toEqual(baseline[0]?.lines ?? []);
+    fixtures.set("/", { html: `${html}<!--${"x".repeat(262144)}-->` });
+    expect(await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true })).toEqual(
+      [],
+    );
+  });
+
+  it("retains Japanese and Chinese no-space descriptions while excluding localized UI text", async () => {
+    const japanese = "江戸の暮らしを伝える道具や建物の模型を通じて昔の街並みを紹介しています。";
+    const chinese = "这里通过传统工艺和历史建筑模型展示城市居民过去的日常生活与地方特色。";
+    fixtures.set("/", {
+      html: `<main><p>${japanese}</p><p>${chinese}</p><p>メニューを開くとすべての観光ツアーをご覧いただけます。</p><p>请点击此处查看所有博物馆参观门票和用户登录选项。</p></main>`,
+    });
+    const pages = await loadOfficialTicketPages(root, signal(), { includeEstimateContext: true });
+    expect(websitePriceEvidence(pages)).toEqual({ sourceUrl: root, lines: [japanese, chinese] });
+    expect(requests).toHaveLength(1);
   });
 
   it("accepts a pinned public IPv6 peer and same-site HTTPS redirects", async () => {
@@ -580,5 +689,100 @@ describe("safe official ticket page reading", () => {
     await vi.advanceTimersByTimeAsync(4000);
     expect(await pending).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("bounded website evidence for estimates", () => {
+  const evidencePage = (url: string, estimateLines: string[]): OfficialTicketPage => ({
+    url,
+    lines: [],
+    estimateLines,
+  });
+
+  it("chooses one same-site page with useful admission/tour information and keeps its exact source URL", () => {
+    const source = `${root}visit?lang=en#tours`;
+    const result = websitePriceEvidence([
+      evidencePage(root, ["The museum houses a collection of regional art and local history."]),
+      evidencePage(source, [
+        "Adult museum admission: CAD 24.",
+        "Guided tours explore three galleries and the restored workshop.",
+      ]),
+      evidencePage("https://outside.org/tickets", [
+        "Museum admission: CAD 99.",
+        "Guided museum tour: CAD 88.",
+      ]),
+    ]);
+    expect(result).toEqual({
+      sourceUrl: source,
+      lines: [
+        "Adult museum admission: CAD 24.",
+        "Guided tours explore three galleries and the restored workshop.",
+      ],
+    });
+    expect(requests).toHaveLength(0);
+  });
+
+  it("caps excerpts without changing the original quote text and removes duplicates", () => {
+    const original = `This guided museum tour includes ${"several restored galleries and historical exhibits ".repeat(10)}.`;
+    const sourceLines = [
+      original,
+      original,
+      ...Array.from(
+        { length: 10 },
+        (_, index) => `Museum admission option ${index}: CAD ${index + 20}.`,
+      ),
+    ];
+    const page = evidencePage(root, sourceLines);
+    page.lines = [original];
+    const result = websitePriceEvidence([page]);
+    expect(result?.lines).toHaveLength(6);
+    expect(result?.lines.every((line) => line.length <= 160)).toBe(true);
+    expect(new Set(result?.lines).size).toBe(result?.lines.length);
+    expect(page.lines).toEqual([original]);
+    const description = websitePriceEvidence([evidencePage(root, [original])]);
+    expect(description!.lines[0].length).toBeLessThanOrEqual(160);
+    expect(description!.lines[0]).toMatch(/…$/);
+  });
+
+  it.each(
+    [
+      [],
+      [
+        evidencePage(root, [
+          "Loading museum information",
+          "Click here to plan a museum visit",
+          "Accept all museum cookies",
+          "Privacy policy",
+          "Home",
+        ]),
+      ],
+      [
+        evidencePage("http://venue.org/", [
+          "The museum offers guided tours through its history collection.",
+        ]),
+      ],
+      [
+        evidencePage("https://user:secret@venue.org/", [
+          "The museum offers guided tours through its history collection.",
+        ]),
+      ],
+      [
+        evidencePage("https://127.0.0.1/", [
+          "The museum offers guided tours through its history collection.",
+        ]),
+      ],
+      [
+        evidencePage(
+          root,
+          Array(321).fill("A museum tour includes access to the city history galleries."),
+        ),
+      ],
+      [evidencePage(root, ["Museum tour ".repeat(150)])],
+      Array(5).fill(
+        evidencePage(root, ["The museum offers guided tours through its history collection."]),
+      ),
+    ].map((pages) => ({ pages })),
+  )("leaves unusable/unsafe/oversized context unavailable: %j", ({ pages }) => {
+    expect(websitePriceEvidence(pages)).toBeNull();
   });
 });

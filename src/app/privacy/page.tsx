@@ -14,11 +14,12 @@ export default function Page() {
         In connected mode, itinerary generation sends travel preferences, including dietary and
         accessibility requests and notes, to an AI provider through OpenRouter. Missing-price
         estimates may also use venue names from traveler input or independent place sources. During
-        generation, an official price check may send excerpts from a public venue website to extract
-        its price. This project allows providers that may retain prompts and responses or use them
-        for training under their own policies. Account passwords, email addresses, and usernames are
-        not added to prompts. Recognized email addresses and account identifiers are removed from
-        travel text before it is sent. Do not enter passwords or other secrets in trip notes.
+        generation, the server may send excerpts and menu prices from a venue&apos;s public website
+        to extract a published price or estimate the cost of a visit. This project allows providers
+        that may retain prompts and responses or use them for training under their own policies.
+        Account passwords, email addresses, and usernames are not added to prompts. Recognized email
+        addresses and account identifiers are removed from travel text before it is sent. Do not
+        enter passwords or other secrets in trip notes.
       </p>
       <p>
         Google Maps provides city suggestions, places, current details, maps, time zones, and

@@ -58,8 +58,13 @@ beforeEach(async () => {
   fetchMock.mockReset();
   vi.mocked(officialTicketPrice)
     .mockReset()
-    .mockImplementation(async (placeId) => {
+    .mockImplementation(async (placeId, _date, options) => {
       const amount = publishedAmounts.get(placeId);
+      if (placeId === "canonical-2")
+        options.onWebsiteEvidence?.({
+          sourceUrl: "https://building.example/visit",
+          lines: ["Explore a public exhibition about the building's architecture."],
+        });
       if (amount !== undefined) {
         return {
           status: "found",
@@ -87,6 +92,119 @@ afterEach(async () => {
 });
 
 describe("final recommendation pricing and persistence", () => {
+  it("batches the separate official lunch menus for a main stop and its alternatives", async () => {
+    const input = {
+      ...defaultTripInput(),
+      destination: "Toronto",
+      currency: "EUR" as const,
+      endDate: defaultTripInput().startDate,
+    };
+    const sample = demoCandidates("Lisbon")!;
+    const candidates = ["Restaurant A", "Restaurant B", "Restaurant C"].map((name, i) => ({
+      ...sample.candidates[0],
+      id: `restaurant-${i}`,
+      googlePlaceId: `restaurant-${i}`,
+      name,
+      category: "food" as const,
+      hours: null,
+      openingHours: null,
+      costRange: null,
+      priceLevel: null,
+      source: {
+        ...sample.candidates[0].source,
+        provider: "google" as const,
+        id: `restaurant-${i}`,
+      },
+    }));
+    const websites = new Map(candidates.map(({ id }) => [id, `https://${id}.example/menu`]));
+    vi.mocked(retrievePlaces).mockResolvedValue({
+      ...sample,
+      candidates,
+      center: candidates[0].location!,
+      officialWebsites: websites,
+    });
+    vi.mocked(officialTicketPrice).mockImplementation(async (id, _date, options) => {
+      const website = websites.get(id)!;
+      if (id === "restaurant-0" || id === "restaurant-1") {
+        const first = id === "restaurant-0";
+        options.onMenuEvidence?.({
+          sourceUrl: website,
+          currency: "CAD",
+          items: [{ label: first ? "Lunch set" : "Grilled salmon", amount: first ? 4800 : 3400 }],
+        });
+      }
+      return { status: "unavailable", website };
+    });
+    fetchMock.mockImplementation(async (_url, options) => {
+      const request = JSON.parse(options!.body as string);
+      if (request.response_format.json_schema.name === "itinerary")
+        return completion({
+          clarification: null,
+          limitations: [],
+          days: [
+            {
+              date: input.startDate,
+              title: "Lunch in Toronto",
+              activities: [
+                {
+                  candidateId: "p1",
+                  description: "Lunch.",
+                  startTime: "12:00",
+                  duration: 60,
+                  cost: null,
+                  costBasis: "person",
+                  alternatives: [{ candidateId: "p2", reason: "Another lunch option." }],
+                },
+              ],
+            },
+          ],
+        });
+      const prompt = JSON.parse(request.messages[1].content);
+      return completion({
+        estimates: prompt.items.map(
+          (item: { id: string; menu?: { items: { amount: number }[] } }) => ({
+            id: item.id,
+            amount: item.menu?.items[0].amount ?? 3000,
+            basis: "person",
+          }),
+        ),
+      });
+    });
+    const trip = await generateTrip(input);
+    const activity = trip.days[0].activities[0];
+    expect(activity.priceEstimate).toMatchObject({
+      scope: "official-menu",
+      min: 4800,
+      max: 4800,
+      currency: "CAD",
+      sourceUrl: websites.get("restaurant-0"),
+    });
+    const alternative = activity.alternatives!.find(({ placeId }) => placeId === "restaurant-1")!;
+    expect(alternative.priceEstimate).toMatchObject({
+      scope: "official-menu",
+      min: 3400,
+      max: 3400,
+      currency: "CAD",
+      sourceUrl: websites.get("restaurant-1"),
+    });
+    expect(
+      activity.alternatives!.find(({ placeId }) => placeId === "restaurant-2")?.priceEstimate,
+    ).toMatchObject({ scope: "city-category", min: 3000, currency: "EUR" });
+    expect(officialTicketPrice).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const request = JSON.parse(fetchMock.mock.calls[1][1]!.body as string);
+    expect(JSON.stringify(request.messages)).not.toMatch(/Restaurant [ABC]|restaurant-\d/);
+    expect(JSON.parse(request.messages[1].content).items).toHaveLength(3);
+
+    const plan = await createPlan(trip, user, randomUUID());
+    const saved = await repository().get<Plan>("plans", plan.id);
+    expect(saved!.days[0].activities[0].priceEstimate).toEqual(activity.priceEstimate);
+    expect(saved!.days[0].activities[0].alternatives![0].priceEstimate).toEqual(
+      alternative.priceEstimate,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("retrieves official quotes before estimating the remaining missing prices and saves both", async () => {
     const input = {
       ...defaultTripInput(),
@@ -177,15 +295,27 @@ describe("final recommendation pricing and persistence", () => {
     expect(activity.alternatives?.map((option) => option.name)).toContain("Flatiron Building");
     const flatiron = activity.alternatives!.find((option) => option.name === "Flatiron Building")!;
     expect(flatiron.recommendationReason).toMatch(/Another retrieved option/);
-    expect(flatiron.priceEstimate).toMatchObject({ min: 1000, max: 1000, currency: "USD" });
-    expect(activityCostLabel(flatiron, 2, "USD")).toBe("$20.00 estimate · group of 2");
+    expect(flatiron.priceEstimate).toMatchObject({
+      min: 1000,
+      max: 1000,
+      currency: "USD",
+      scope: "official-website",
+      sourceUrl: "https://building.example/visit",
+    });
+    expect(activityCostLabel(flatiron, 2, "USD")).toBe("$20.00 website estimate · group of 2");
     const sourcePriced = activity.alternatives!.find((option) => option.placeId === "canonical-3")!;
     expect(sourcePriced.officialTicket).toMatchObject({ amount: 1900, visitDate: input.startDate });
     expect(activityCostLabel(sourcePriced, 2, "USD")).toBe("$40.00–$60.00 est. · group of 2");
     expect(totals(trip).total).toBe(1500 * input.travelers);
     const pricingRequest = JSON.parse(fetchMock.mock.calls[1][1]!.body as string);
     expect(JSON.stringify(pricingRequest.messages)).not.toMatch(/Flatiron|canonical-|Main venue/);
-    expect(JSON.parse(pricingRequest.messages[1].content).items).toHaveLength(1);
+    expect(JSON.parse(pricingRequest.messages[1].content).items).toEqual([
+      {
+        id: "e1",
+        category: "culture",
+        websiteText: ["Explore a public exhibition about the building's architecture."],
+      },
+    ]);
 
     const receipt = randomUUID();
     const plan = await createPlan(trip, user, receipt);

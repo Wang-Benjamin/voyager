@@ -12,7 +12,10 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/server/config", () => ({ isDemo: mocks.demo }));
 vi.mock("@/lib/server/google", () => ({ googleOfficialWebsite: mocks.website }));
-vi.mock("@/lib/server/official-ticket-pages", () => ({ loadOfficialTicketPages: mocks.pages }));
+vi.mock("@/lib/server/official-ticket-pages", async (original) => ({
+  ...(await original<typeof import("@/lib/server/official-ticket-pages")>()),
+  loadOfficialTicketPages: mocks.pages,
+}));
 vi.mock("@/lib/server/official-ticket-extraction", () => ({
   extractOfficialVenuePrice: mocks.extract,
 }));
@@ -45,7 +48,7 @@ describe("official ticket price lookup", () => {
     });
     const signal = mocks.website.mock.calls[0][1];
     expect(mocks.website).toHaveBeenCalledWith("place_id", signal);
-    expect(mocks.pages).toHaveBeenCalledWith(website, signal);
+    expect(mocks.pages).toHaveBeenCalledWith(website, signal, { includeMenu: false });
     expect(mocks.extract).toHaveBeenCalledWith([page], visitDate, {
       signal,
       requestId: "test-request",
@@ -57,6 +60,39 @@ describe("official ticket price lookup", () => {
     await expect(
       officialTicketPrice("place_id", visitDate, { signal: new AbortController().signal }),
     ).resolves.toEqual({ status: "unavailable", website });
+  });
+
+  it("collects the official page's context for an unpriced visit from the existing read", async () => {
+    const publicWebsite = "https://museum.org/";
+    const visitPage = {
+      url: "https://museum.org/visit",
+      lines: [],
+      estimateLines: ["Visit the museum's galleries and its collection of maritime history."],
+    };
+    mocks.pages.mockResolvedValue([visitPage]);
+    mocks.extract.mockResolvedValue(null);
+    const onWebsiteEvidence = vi.fn();
+    const pageCache: OfficialTicketPageCache = new Map();
+    for (const date of [visitDate, "2026-12-13"]) {
+      await expect(
+        officialTicketPrice("place_id", date, {
+          signal: new AbortController().signal,
+          website: publicWebsite,
+          pageCache,
+          onWebsiteEvidence,
+        }),
+      ).resolves.toEqual({ status: "unavailable", website: publicWebsite });
+    }
+    expect(mocks.pages).toHaveBeenCalledOnce();
+    expect(mocks.pages).toHaveBeenCalledWith(publicWebsite, expect.any(AbortSignal), {
+      includeMenu: false,
+      includeEstimateContext: true,
+    });
+    expect(onWebsiteEvidence).toHaveBeenCalledTimes(2);
+    expect(onWebsiteEvidence).toHaveBeenCalledWith({
+      sourceUrl: visitPage.url,
+      lines: visitPage.estimateLines,
+    });
   });
 
   it("skips provider and website requests in demo mode", async () => {
@@ -117,7 +153,9 @@ describe("official ticket price lookup", () => {
       }),
     ).resolves.toMatchObject({ status: "found" });
     expect(mocks.website).not.toHaveBeenCalled();
-    expect(mocks.pages).toHaveBeenCalledWith(website, expect.any(AbortSignal));
+    expect(mocks.pages).toHaveBeenCalledWith(website, expect.any(AbortSignal), {
+      includeMenu: false,
+    });
   });
 
   it.each([null, "", "   "])(
@@ -147,7 +185,9 @@ describe("official ticket price lookup", () => {
         }),
       ).resolves.toMatchObject({ status: "found", price: { ...quote, kind } });
       expect(mocks.website).not.toHaveBeenCalled();
-      expect(mocks.pages).toHaveBeenCalledWith(website, expect.any(AbortSignal));
+      expect(mocks.pages).toHaveBeenCalledWith(website, expect.any(AbortSignal), {
+        includeMenu: kind === "set-meal",
+      });
       expect(mocks.extract).toHaveBeenCalledWith(
         [page],
         visitDate,
@@ -181,6 +221,38 @@ describe("official ticket price lookup", () => {
       "standard-activity",
     ]);
     expect(mocks.website).not.toHaveBeenCalled();
+  });
+
+  it("passes independent menu evidence to the price fallback if no fixed price was verified", async () => {
+    const menuPage = {
+      url: "https://restaurant.example/food/",
+      lines: [],
+      menuLines: ["Food Menu", "Main Courses", "Grilled salmon CAD 34", "Beef tenderloin CAD 48"],
+    };
+    mocks.pages.mockResolvedValue([menuPage]);
+    mocks.extract.mockResolvedValue(null);
+    const onMenuEvidence = vi.fn();
+    const pageCache: OfficialTicketPageCache = new Map();
+    await officialTicketPrice("place_id", visitDate, {
+      signal: new AbortController().signal,
+      pageCache,
+      website,
+    });
+    await expect(
+      officialTicketPrice("place_id", visitDate, {
+        signal: new AbortController().signal,
+        pageCache,
+        website,
+        kind: "set-meal",
+        onMenuEvidence,
+      }),
+    ).resolves.toMatchObject({ status: "unavailable" });
+    expect(mocks.pages).toHaveBeenCalledTimes(2);
+    expect(onMenuEvidence).toHaveBeenCalledWith({
+      sourceUrl: menuPage.url,
+      currency: "CAD",
+      items: expect.arrayContaining([{ label: "Grilled salmon", amount: 3400 }]),
+    });
   });
 
   it("honors a prechecked missing website even if the request cache contains an older page load", async () => {

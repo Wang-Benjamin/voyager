@@ -2,7 +2,10 @@ import "server-only";
 import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
-import type { OfficialTicketPage } from "@/lib/domain/official-ticket-price";
+import type {
+  OfficialTicketPage,
+  OfficialWebsiteEvidence,
+} from "@/lib/domain/official-ticket-price";
 
 const pageBytes = 262144;
 const totalBytes = 524288;
@@ -145,6 +148,7 @@ async function download(
   url: URL,
   signal: AbortSignal,
   budget: { bytes: number },
+  limits: { page: number; total: number },
 ): Promise<Download> {
   signal.throwIfAborted();
   const records = await withSignal(lookup(url.hostname, { all: true, verbatim: true }), signal);
@@ -225,7 +229,7 @@ async function download(
           (encoding && encoding !== "identity") ||
           (length &&
             (!/^\d+$/.test(length) ||
-              Number(length) > Math.min(pageBytes, totalBytes - budget.bytes)))
+              Number(length) > Math.min(limits.page, limits.total - budget.bytes)))
         ) {
           response.destroy();
           finish(unavailable());
@@ -236,7 +240,7 @@ async function download(
         response.on("data", (chunk: Buffer) => {
           bytes += chunk.length;
           budget.bytes += chunk.length;
-          if (bytes > pageBytes || budget.bytes > totalBytes) {
+          if (bytes > limits.page || budget.bytes > limits.total) {
             response.destroy();
             finish(unavailable());
             return;
@@ -408,14 +412,109 @@ function structuredOffers(value: unknown): string[] {
   return lines;
 }
 
-function documentData(html: string, url: URL, site: string) {
+const estimateTopic =
+  /\b(?:tickets?|admission|entry|entrance|tours?|visits?|activities|activity|fees?|rates?|prices?|tariffs?|museums?|galler(?:y|ies)|exhibits?|collections?|observator(?:y|ies)|gardens?|parks?|zoos?|aquariums?|cruises?|trails?|experiences?|theat(?:re|er)|temples?|monuments?|classes|workshops?|restaurants?|dining|meals?|menus?|spa|massage|heritage|historic|sightseeing)\b|博物[馆館]|美[术術][馆館]|展示|展[览覧]|入[场場馆館园園]|[门門]票|料金|[参參][观觀]|見学|ガイド|ツアー|体[验験]|[观観]光|散策|庭園|花[园園]|公[园園]|神社|寺院|[历歴]史|文化|餐[厅廳]|料理|食事|午餐|晚餐|菜[单單]|メニュー|[开開]館/i;
+const estimateUi =
+  /^(?:(?:skip(?:\s+to)?|click|tap|press|sign\s+(?:in|up)|log\s+in|subscribe|newsletter|cookies?|accept\s+all|reject\s+all|select|choose|search|book\s+now|buy\s+tickets?|read\s+more|learn\s+more|view\s+menu|back\s+to|open\s+menu|close\s+menu|all\s+rights\s+reserved|privacy\s+policy|terms\s+(?:of|and)|loading|enable\s+javascript)\b|本文へ|メインコンテンツへ|クリック|ログイン|会員登録|ニュースレター|プライバシー|利用規約|メニューを[开開]く|読み込み|[请請]点[击擊]|[请請][选選][择擇]|登[录錄]|[隐隱]私政策|[订訂][阅閱]|接受所有|同意所有|[关關][闭閉]菜[单單]|正在加[载載])/i;
+
+function estimateExcerpts(lines: string[]) {
+  const seen = new Set<string>();
+  return lines
+    .flatMap((value, index) => {
+      const line = clean(value);
+      const topic = estimateTopic.test(line);
+      const cjkDescription =
+        (line.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu)?.length ?? 0) >= 18;
+      const price =
+        /(?:\b(?:USD|CAD|EUR|GBP|JPY|AUD|CHF|INR)\b\s*\d|[$€£¥₹]\s*\d|\d\s*(?:USD|CAD|EUR|GBP|JPY|AUD|CHF|INR)\b)/i.test(
+          line,
+        );
+      if (
+        line.length < 8 ||
+        line.length > 1200 ||
+        line === "[Unrelated page content omitted]" ||
+        estimateUi.test(line) ||
+        !/[\p{L}]{3}/u.test(line) ||
+        (!topic && !price && !cjkDescription && line.split(" ").length < 7) ||
+        seen.has(line.toLowerCase())
+      )
+        return [];
+      seen.add(line.toLowerCase());
+      const excerpt =
+        line.length <= 160
+          ? line
+          : `${line
+              .slice(0, 159)
+              .replace(/\s+\S*$/, "")
+              .trimEnd()}…`;
+      return [
+        {
+          line: excerpt,
+          index,
+          score: (price ? 4 : 0) + (topic ? 2 : 0) + (line.length >= 35 ? 1 : 0),
+        },
+      ];
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, 6)
+    .sort((a, b) => a.index - b.index);
+}
+
+/** Independent excerpts support estimates, not a verified published price. */
+export function websitePriceEvidence(pages: OfficialTicketPage[]): OfficialWebsiteEvidence | null {
+  if (!Array.isArray(pages) || !pages.length || pages.length > 4) return null;
+  const candidates: { sourceUrl: string; lines: string[]; score: number }[] = [];
+  let site: string | undefined;
+  let size = 0;
+  for (const page of pages) {
+    try {
+      const url = safeUrl(page.url, site);
+      site ??= url.hostname.replace(/^www\./, "");
+      const lines = page.estimateLines ?? page.lines;
+      if (
+        !Array.isArray(lines) ||
+        lines.length > 320 ||
+        lines.some((line) => typeof line !== "string" || line.length > 1200)
+      )
+        return null;
+      size += lines.join("").length;
+      if (size > 48000) return null;
+      const selected = estimateExcerpts(lines);
+      if (selected.length)
+        candidates.push({
+          sourceUrl: page.url,
+          lines: selected.map((item) => item.line),
+          score: selected.reduce((sum, item) => sum + item.score, 0),
+        });
+    } catch {
+      // Excerpts must never borrow context from an off-site or unsafe page.
+      continue;
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  const best = candidates[0];
+  return best ? { sourceUrl: best.sourceUrl, lines: best.lines } : null;
+}
+
+function documentData(
+  html: string,
+  url: URL,
+  site: string,
+  includeMenu: boolean,
+  includeEstimateContext: boolean,
+) {
   const lines: string[] = [];
+  const menuLines: string[] = [];
+  const estimateLines: string[] = [];
   const offers: string[] = [];
   const links: { url: URL; score: number }[] = [];
   const lower = html.toLowerCase();
-  const stack: { name: string; hidden: boolean }[] = [];
+  const stack: { name: string; hidden: boolean; menuHidden: boolean; estimateHidden: boolean }[] =
+    [];
   let anchor: { href: string; text: string } | null = null;
   let buffer = "";
+  let menuBuffer = "";
+  let estimateBuffer = "";
   let cursor = 0;
   const flush = () => {
     const line = clean(buffer);
@@ -423,14 +522,33 @@ function documentData(html: string, url: URL, site: string) {
     buffer = "";
   };
   const ignored = () => stack.some((tag) => tag.hidden);
+  const menuIgnored = () => stack.some((tag) => tag.menuHidden);
+  const estimateIgnored = () => stack.some((tag) => tag.estimateHidden);
+  const flushEstimate = () => {
+    const line = clean(estimateBuffer);
+    if (line) estimateLines.push(line);
+    estimateBuffer = "";
+  };
+  const locationOrCurrency =
+    /\b(?:Canada|Canadian|Toronto|Ontario|Vancouver|British Columbia|Montreal|Quebec)\b|\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b|\b(?:prices?|currency|amounts?)\b.{0,45}\b(?:CAD|USD|EUR|GBP|AUD|NZD|SGD|HKD|JPY|CHF|INR)\b/i;
+  const flushMenu = (heading = false) => {
+    const line = clean(menuBuffer);
+    if (line && (!stack.some((tag) => tag.name === "footer") || locationOrCurrency.test(line)))
+      menuLines.push(heading ? `Menu section: ${line}` : line);
+    menuBuffer = "";
+  };
   while (cursor < html.length) {
     const next = html.indexOf("<", cursor);
     if (next < 0) {
       if (!ignored()) buffer += html.slice(cursor);
+      if (!menuIgnored()) menuBuffer += html.slice(cursor);
+      if (includeEstimateContext && !estimateIgnored()) estimateBuffer += html.slice(cursor);
       break;
     }
     const text = html.slice(cursor, next);
     if (!ignored()) buffer += text;
+    if (!menuIgnored()) menuBuffer += text;
+    if (includeEstimateContext && !estimateIgnored()) estimateBuffer += text;
     if (anchor) anchor.text += text;
     if (html.startsWith("<!--", next)) {
       const end = html.indexOf("-->", next + 4);
@@ -477,14 +595,14 @@ function documentData(html: string, url: URL, site: string) {
           const label = clean(anchor.text);
           const evidence = `${label} ${decode(link.pathname)}`;
           if (
-            venuePrice.test(evidence) &&
+            (venuePrice.test(evidence) || (includeMenu && /\bfood\b/i.test(evidence))) &&
             !/\b(?:shop|donat|member|privacy|login|hotel|cart)\b/i.test(evidence) &&
             !/\.(?:pdf|jpe?g|png|gif|webp|zip|docx?)(?:$|\/)/i.test(link.pathname)
           )
             links.push({
               url: link,
               score:
-                /ticket|admission|pric|tarif|billet|ingresso|entrada|menu|fees?\b|rates?\b/i.test(
+                /ticket|admission|pric|tarif|billet|ingresso|entrada|menu|fees?\b|rates?\b|\bfood\b/i.test(
                   evidence,
                 )
                   ? 3
@@ -499,9 +617,24 @@ function documentData(html: string, url: URL, site: string) {
       }
       if (!ignored() && /^(?:p|div|li|section|article|h[1-6]|tr|table|ul|ol|dl|dt|dd)$/.test(name))
         flush();
+      if (
+        !menuIgnored() &&
+        /^(?:p|div|li|section|article|h[1-6]|tr|table|ul|ol|dl|dt|dd|header|footer|address)$/.test(
+          name,
+        )
+      )
+        flushMenu(/^h[1-6]$/.test(name));
+      if (
+        includeEstimateContext &&
+        !estimateIgnored() &&
+        /^(?:p|div|li|section|article|h[1-6]|tr|table|ul|ol|dl|dt|dd)$/.test(name)
+      )
+        flushEstimate();
       const index = stack.map((tag) => tag.name).lastIndexOf(name);
       if (index >= 0) stack.splice(index);
       if (name === "td" || name === "th") buffer += " | ";
+      menuBuffer += name === "td" || name === "th" ? " | " : " ";
+      estimateBuffer += " ";
       continue;
     }
     const attrs = attributes(tag);
@@ -510,19 +643,47 @@ function documentData(html: string, url: URL, site: string) {
       "hidden" in attrs ||
       attrs["aria-hidden"] === "true" ||
       /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(attrs.style ?? "");
+    const menuHidden =
+      ["head", "nav", "aside", "form"].includes(name) ||
+      "hidden" in attrs ||
+      attrs["aria-hidden"] === "true" ||
+      /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(attrs.style ?? "");
+    const estimateHidden =
+      hidden ||
+      ["button", "select", "option", "textarea"].includes(name) ||
+      /^(?:navigation|menu|menubar|toolbar|button|dialog|status|alert)$/.test(attrs.role ?? "") ||
+      /(?:^|\s)(?:sr-only|screen-reader-text|visually-hidden|cookie-banner|newsletter|(?:main-|site-)?nav(?:igation)?|navbar|breadcrumbs?)(?:\s|$)/i.test(
+        attrs.class ?? "",
+      );
     if (
       !ignored() &&
       /^(?:p|div|li|section|article|h[1-6]|tr|table|ul|ol|dl|dt|dd|br|hr)$/.test(name)
     )
       flush();
+    if (
+      !menuIgnored() &&
+      /^(?:p|div|li|section|article|h[1-6]|tr|table|ul|ol|dl|dt|dd|br|hr|header|footer|address)$/.test(
+        name,
+      )
+    )
+      flushMenu();
+    if (
+      includeEstimateContext &&
+      !estimateIgnored() &&
+      /^(?:p|div|li|section|article|h[1-6]|tr|table|ul|ol|dl|dt|dd|br|hr)$/.test(name)
+    )
+      flushEstimate();
+    if (name === "footer") menuLines.push("[Unrelated page content omitted]");
     if (name === "a" && attrs.href) anchor = { href: attrs.href, text: "" };
     if (
       !/^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(name) &&
       !/\/\s*$/.test(tag)
     )
-      stack.push({ name, hidden });
+      stack.push({ name, hidden, menuHidden, estimateHidden });
   }
   flush();
+  flushMenu();
+  flushEstimate();
   const selected = new Set<number>();
   for (const [index, line] of lines.entries()) {
     if (venuePrice.test(line) || fixedMeal.test(line) || regularService.test(line))
@@ -546,19 +707,43 @@ function documentData(html: string, url: URL, site: string) {
     evidence.length <= 160 &&
     evidence.every((line) => line.length <= 1200) &&
     evidence.join("").length <= 8000;
-  return { lines: bounded ? evidence : [], links: links.sort((a, b) => b.score - a.score) };
+  const hasMenuContext = menuLines.some((line) =>
+    /\b(?:menus?|lunch|dinner|mains?|entr[eé]es?|restaurant|pasta|burgers?|steaks?|prix[ -]fixe)\b/i.test(
+      line,
+    ),
+  );
+  const menuEvidence = hasMenuContext
+    ? menuLines
+    : menuLines.filter((line) => locationOrCurrency.test(line));
+  const boundedMenu =
+    menuEvidence.length <= 320 &&
+    menuEvidence.every((line) => line.length <= 1200) &&
+    menuEvidence.join("").length <= 16000;
+  return {
+    lines: bounded ? evidence : [],
+    ...(includeMenu && boundedMenu && menuEvidence.length ? { menuLines: menuEvidence } : {}),
+    ...(includeEstimateContext && estimateLines.length
+      ? { estimateLines: estimateExcerpts(estimateLines).map((item) => item.line) }
+      : {}),
+    links: links.sort((a, b) => b.score - a.score),
+  };
 }
 
 /** Only call with a website obtained by the server from the selected place's official listing. */
 export async function loadOfficialTicketPages(
   website: string,
   signal: AbortSignal,
+  options: { includeMenu?: boolean; includeEstimateContext?: boolean } = {},
 ): Promise<OfficialTicketPage[]> {
   signal.throwIfAborted();
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(unavailable()), 10000);
   const combined = AbortSignal.any([signal, deadline.signal]);
   const budget = { bytes: 0 };
+  const limits = {
+    page: options.includeMenu ? pageBytes * 2 : pageBytes,
+    total: options.includeMenu ? totalBytes * 2 : totalBytes,
+  };
   const pages: OfficialTicketPage[] = [];
   try {
     const start = safeUrl(website);
@@ -573,13 +758,30 @@ export async function loadOfficialTicketPages(
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(unavailable()), 4000);
         try {
-          const value = await download(url, AbortSignal.any([combined, controller.signal]), budget);
+          const value = await download(
+            url,
+            AbortSignal.any([combined, controller.signal]),
+            budget,
+            limits,
+          );
           if ("redirect" in value) {
             url = safeUrl(value.redirect, site, url);
             continue;
           }
-          const data = documentData(value.html, url, site);
-          if (data.lines.length) pages.push({ url: url.href, lines: data.lines });
+          const data = documentData(
+            value.html,
+            url,
+            site,
+            Boolean(options.includeMenu),
+            Boolean(options.includeEstimateContext),
+          );
+          if (data.lines.length || data.menuLines?.length || data.estimateLines?.length)
+            pages.push({
+              url: url.href,
+              lines: data.lines,
+              ...(data.menuLines && { menuLines: data.menuLines }),
+              ...(data.estimateLines?.length && { estimateLines: data.estimateLines }),
+            });
           return data;
         } finally {
           clearTimeout(timeout);

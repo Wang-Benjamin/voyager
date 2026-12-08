@@ -16,6 +16,10 @@ import { consumePlanningQuota } from "@/lib/server/quotas";
 import { enrichMissingPrices } from "@/lib/server/price-estimates";
 import { refreshGooglePlaces } from "@/lib/server/place-refresh";
 import { googlePlace } from "@/lib/server/google-places";
+import type {
+  OfficialMenuEvidence,
+  OfficialWebsiteEvidence,
+} from "@/lib/domain/official-ticket-price";
 
 vi.mock("@/lib/server/http", async (original) => ({
   ...(await original<typeof import("@/lib/server/http")>()),
@@ -95,7 +99,13 @@ function completion(estimates: unknown) {
 function requestBody(index = 0) {
   return JSON.parse(String(vi.mocked(providerJson).mock.calls[index][1]?.body));
 }
-function requestedItems(index = 0): { id: string; category: string; name?: string }[] {
+function requestedItems(index = 0): {
+  id: string;
+  category: string;
+  name?: string;
+  menu?: { currency: string; items: { label: string; amount: number }[] };
+  websiteText?: string[];
+}[] {
   return JSON.parse(requestBody(index).messages[1].content).items;
 }
 function autoCompletion(options: RequestInit = {}, amount = 1700) {
@@ -139,6 +149,510 @@ afterEach(() => {
 });
 
 describe("missing itinerary price enrichment", () => {
+  it("uses independent website context for every category in the same estimate batch", async () => {
+    const activities = [
+      stop("museum", { category: "museum" }),
+      stop("culture", { category: "culture" }),
+      stop("sights", { category: "sightseeing" }),
+      stop("park", { category: "nature" }),
+      stop("meal", { category: "food" }),
+      stop("shopping", { category: "shopping" }),
+      stop("service", { category: "other" }),
+    ];
+    const texts = [
+      "History museum with permanent and special exhibits; admission fees apply.",
+      "Cultural center with craft demonstrations and performances.",
+      "Scenic observation experience with a lift and viewing platform.",
+      "Garden trails with seasonal paid attractions and a visitor center.",
+      "Casual restaurant serving noodles and rice mains; prices vary by dish.",
+      "Market with shopping visits and optional guided experiences.",
+      "Wellness venue offering treatment sessions and group workshops.",
+    ];
+    const websiteEvidence: ReadonlyMap<string, OfficialWebsiteEvidence> = new Map(
+      activities.map((place, index) => [
+        place.googlePlaceId!,
+        {
+          sourceUrl: `https://venue-${index}.example/visit`,
+          lines: [texts[index]],
+        },
+      ]),
+    );
+    vi.mocked(providerJson).mockResolvedValue(
+      completion(
+        activities.map((_, index) => ({
+          id: `e${index + 1}`,
+          amount: 1200 + index * 500,
+          basis: index === 6 ? "group" : "person",
+        })),
+      ),
+    );
+    const result = await enrichMissingPrices(fixture(activities), { websiteEvidence });
+    expect(providerJson).toHaveBeenCalledOnce();
+    expect(consumePlanningQuota).toHaveBeenCalledOnce();
+    expect(requestedItems().map((item) => item.websiteText)).toEqual(texts.map((text) => [text]));
+    for (const [index, place] of result.days[0].activities.entries()) {
+      expect(place.priceEstimate).toMatchObject({
+        min: 1200 + index * 500,
+        max: 1200 + index * 500,
+        currency: "USD",
+        method: "ai",
+        scope: "official-website",
+        sourceUrl: `https://venue-${index}.example/visit`,
+        basis: index === 6 ? "group" : "person",
+      });
+      expect(activityPriceSource(place)).toBe("ai");
+      expect(place.officialTicket).toBeUndefined();
+    }
+    expect(itinerarySchema.safeParse(result).success).toBe(true);
+    expect(requestBody().messages[0].content).toContain(
+      "venue type, activities and fee information",
+    );
+    expect(requestBody().messages[0].content).toContain(
+      "Do not quote or convert arbitrary published fees",
+    );
+    expect(JSON.stringify(requestBody().messages)).not.toMatch(
+      /venue-\d\.example|Google-only|google_museum/,
+    );
+  });
+
+  it("keeps website-context estimates in trip currency while generic aliases retain their old scope", async () => {
+    const trip = fixture([stop("site"), stop("generic")]);
+    vi.mocked(providerJson).mockResolvedValue(
+      completion([
+        { id: "e1", amount: 2500, basis: "person" },
+        { id: "e2", amount: 1700, basis: "group" },
+      ]),
+    );
+    const result = await enrichMissingPrices(trip, {
+      websiteEvidence: new Map([
+        [
+          "google_site",
+          {
+            sourceUrl: "https://site.example/fees",
+            lines: [
+              "An observation experience; published fees mention JPY 4000 for selected tickets.",
+            ],
+          },
+        ],
+      ]),
+    });
+    expect(result.days[0].activities[0].priceEstimate).toMatchObject({
+      min: 2500,
+      currency: "USD",
+      scope: "official-website",
+    });
+    expect(result.days[0].activities[1].priceEstimate).toMatchObject({
+      min: 1700,
+      currency: "USD",
+      basis: "group",
+      scope: "city-category",
+    });
+    expect(result.days[0].activities[1].priceEstimate).not.toHaveProperty("sourceUrl");
+    expect(requestedItems()[1]).not.toHaveProperty("websiteText");
+  });
+
+  it("keeps exact native-menu selection stronger than additional website context", async () => {
+    const trip = fixture([stop("meal", { category: "food" })]);
+    const options = {
+      websiteEvidence: new Map([
+        [
+          "google_meal",
+          {
+            sourceUrl: "https://restaurant.example/about",
+            lines: ["A casual noodle restaurant with seasonal dishes."],
+          },
+        ],
+      ]),
+      menuEvidence: new Map([
+        [
+          "google_meal",
+          {
+            sourceUrl: "https://restaurant.example/menu",
+            currency: "JPY",
+            items: [{ label: "Noodle main", amount: 1200 }],
+          },
+        ],
+      ]),
+    };
+    vi.mocked(providerJson).mockResolvedValue(
+      completion([{ id: "e1", amount: 1200, basis: "person" }]),
+    );
+    const result = await enrichMissingPrices(trip, options);
+    expect(requestedItems()[0]).toMatchObject({
+      websiteText: options.websiteEvidence.get("google_meal")!.lines,
+      menu: { currency: "JPY", items: [{ label: "Noodle main", amount: 1200 }] },
+    });
+    expect(result.days[0].activities[0].priceEstimate).toMatchObject({
+      min: 1200,
+      currency: "JPY",
+      basis: "person",
+      scope: "official-menu",
+      sourceUrl: "https://restaurant.example/menu",
+    });
+    vi.mocked(providerJson).mockResolvedValue(
+      completion([{ id: "e1", amount: 2500, basis: "person" }]),
+    );
+    const unsupported = await enrichMissingPrices(trip, options);
+    expect(unsupported.days[0].activities[0].priceEstimate).toBeUndefined();
+  });
+
+  it("retains independent venue text while excluding listing IDs, links and private values", async () => {
+    const trip = fixture([stop("site", { name: "Heritage Museum" })]);
+    await enrichMissingPrices(trip, {
+      privateValues: ["privatePerson"],
+      websiteEvidence: new Map([
+        [
+          "google_site",
+          {
+            sourceUrl: "https://official.example/visit",
+            lines: [
+              "Heritage Museum offers historical exhibits. Contact visitor@example.test privatePerson",
+              "https://official.example/visit",
+              "www.official.example",
+              "  ",
+              ...Array.from({ length: 20 }, (_, index) => `Exhibit ${index} ${"x".repeat(1600)}`),
+            ],
+          },
+        ],
+      ]),
+    });
+    const item = requestedItems()[0];
+    expect(item).not.toHaveProperty("name");
+    expect(item.websiteText).toHaveLength(8);
+    expect(item.websiteText!.every((line) => line.length <= 240)).toBe(true);
+    expect(item.websiteText![0]).toContain("Heritage Museum offers historical exhibits");
+    const encoded = JSON.stringify(requestBody().messages);
+    for (const value of [
+      "official.example",
+      "visitor@example.test",
+      "privatePerson",
+      "google_site",
+    ])
+      expect(encoded).not.toContain(value);
+  });
+
+  it.each([
+    { sourceUrl: "http://official.example/visit", lines: ["Museum exhibits"] },
+    { sourceUrl: "https://user:secret@official.example/visit", lines: ["Museum exhibits"] },
+    { sourceUrl: "https://official.example/visit", lines: [] },
+    {
+      sourceUrl: "https://official.example/visit",
+      lines: ["https://official.example/visit", "  "],
+    },
+  ])("uses the generic path when no safe website text remains: %j", async (evidence) => {
+    const result = await enrichMissingPrices(fixture(), {
+      websiteEvidence: new Map([["google_main", evidence]]),
+    });
+    expect(requestedItems()[0]).not.toHaveProperty("websiteText");
+    expect(result.days[0].activities[0].priceEstimate).toMatchObject({
+      scope: "city-category",
+      currency: "USD",
+    });
+    expect(result.days[0].activities[0].priceEstimate).not.toHaveProperty("sourceUrl");
+  });
+
+  it("does not replace existing prices and preserves unsupported null website estimates as unknown", async () => {
+    const trip = fixture([
+      stop("source", { cost: 2500, costStatus: "source" }),
+      stop("saved", { priceEstimate: existing }),
+      stop("missing"),
+    ]);
+    vi.mocked(providerJson).mockResolvedValue(
+      completion([{ id: "e1", amount: null, basis: "person" }]),
+    );
+    const result = await enrichMissingPrices(trip, {
+      websiteEvidence: new Map(
+        trip.days[0].activities.map((place) => [
+          place.googlePlaceId!,
+          {
+            sourceUrl: "https://official.example/visit",
+            lines: ["Museum exhibits and activities."],
+          },
+        ]),
+      ),
+    });
+    expect(requestedItems()).toHaveLength(1);
+    expect(result.days[0].activities[0].cost).toBe(2500);
+    expect(result.days[0].activities[1].priceEstimate).toEqual(existing);
+    expect(result.days[0].activities[2].priceEstimate).toBeUndefined();
+    expect(result.limitations).toEqual([expect.stringContaining("could not be estimated")]);
+  });
+
+  it("uses separate native-currency menu evidence per food alias in the same existing batch", async () => {
+    const trip = fixture([
+      stop("bistro", {
+        category: "food",
+        alternatives: [alternative("ramen", { category: "food" })],
+      }),
+      stop("generic", { category: "food" }),
+    ]);
+    const menuEvidence: ReadonlyMap<string, OfficialMenuEvidence> = new Map([
+      [
+        "google_bistro",
+        {
+          sourceUrl: "https://bistro.example/menu",
+          currency: "EUR",
+          items: [
+            { label: "Pasta main", amount: 1800 },
+            { label: "Fish main", amount: 2400 },
+          ],
+        },
+      ],
+      [
+        "google_ramen",
+        {
+          sourceUrl: "https://ramen.example/menu",
+          currency: "JPY",
+          items: [
+            { label: "Ramen bowl", amount: 1200 },
+            { label: "Noodle set", amount: 1800 },
+          ],
+        },
+      ],
+    ]);
+    vi.mocked(providerJson).mockResolvedValue(
+      completion([
+        { id: "e3", amount: 2100, basis: "group" },
+        { id: "e1", amount: 2400, basis: "person" },
+        { id: "e2", amount: 1200, basis: "person" },
+      ]),
+    );
+    const result = await enrichMissingPrices(trip, { menuEvidence });
+    expect(providerJson).toHaveBeenCalledOnce();
+    expect(consumePlanningQuota).toHaveBeenCalledOnce();
+    expect(requestedItems()).toEqual([
+      {
+        id: "e1",
+        category: "food",
+        menu: { currency: "EUR", items: menuEvidence.get("google_bistro")!.items },
+      },
+      {
+        id: "e2",
+        category: "food",
+        menu: { currency: "JPY", items: menuEvidence.get("google_ramen")!.items },
+      },
+      { id: "e3", category: "food" },
+    ]);
+    const [bistro, generic] = result.days[0].activities;
+    expect(bistro.priceEstimate).toMatchObject({
+      min: 2400,
+      max: 2400,
+      currency: "EUR",
+      basis: "person",
+      method: "ai",
+      scope: "official-menu",
+      sourceUrl: "https://bistro.example/menu",
+    });
+    expect(bistro.alternatives![0].priceEstimate).toMatchObject({
+      min: 1200,
+      max: 1200,
+      currency: "JPY",
+      basis: "person",
+      method: "ai",
+      scope: "official-menu",
+      sourceUrl: "https://ramen.example/menu",
+    });
+    expect(generic.priceEstimate).toMatchObject({
+      min: 2100,
+      currency: "USD",
+      basis: "group",
+      scope: "city-category",
+    });
+    expect(generic.priceEstimate).not.toHaveProperty("sourceUrl");
+    expect(itinerarySchema.safeParse(result).success).toBe(true);
+    const body = requestBody();
+    expect(body.messages[0].content).toContain("representative regular meal");
+    expect(body.messages[0].content).toContain("Do not convert currency");
+    expect(body.response_format.json_schema.schema.properties.estimates.items.required).toEqual([
+      "id",
+      "amount",
+      "basis",
+    ]);
+    const encoded = JSON.stringify(body.messages);
+    for (const value of [
+      "bistro.example",
+      "ramen.example",
+      "Google-only",
+      "google_bistro",
+      "google_ramen",
+    ])
+      expect(encoded).not.toContain(value);
+  });
+
+  it.each([
+    { amount: 9999, basis: "person" },
+    { amount: 1800, basis: "group" },
+    { amount: null, basis: "person" },
+  ])("leaves a menu estimate unknown when the choice is unsupported: %j", async (choice) => {
+    const trip = fixture([stop("meal", { category: "food" })]);
+    vi.mocked(providerJson).mockResolvedValue(completion([{ id: "e1", ...choice }]));
+    const result = await enrichMissingPrices(trip, {
+      menuEvidence: new Map([
+        [
+          "google_meal",
+          {
+            sourceUrl: "https://meal.example/menu",
+            currency: "EUR",
+            items: [{ label: "Pasta main", amount: 1800 }],
+          },
+        ],
+      ]),
+    });
+    expect(result.days[0].activities[0].priceEstimate).toBeUndefined();
+    expect(result.days[0].activities[0].officialTicket).toBeUndefined();
+    expect(result.limitations).toEqual([expect.stringContaining("could not be estimated")]);
+    expect(providerJson).toHaveBeenCalledOnce();
+  });
+
+  it("does not accept another restaurant's menu amount while retaining a valid sibling result", async () => {
+    const trip = fixture([
+      stop("first", { category: "food" }),
+      stop("second", { category: "food" }),
+    ]);
+    vi.mocked(providerJson).mockResolvedValue(
+      completion([
+        { id: "e1", amount: 3000, basis: "person" },
+        { id: "e2", amount: 3000, basis: "person" },
+      ]),
+    );
+    const result = await enrichMissingPrices(trip, {
+      menuEvidence: new Map([
+        [
+          "google_first",
+          {
+            sourceUrl: "https://first.example/menu",
+            currency: "USD",
+            items: [{ label: "Noodle main", amount: 1200 }],
+          },
+        ],
+        [
+          "google_second",
+          {
+            sourceUrl: "https://second.example/menu",
+            currency: "EUR",
+            items: [{ label: "Dinner main", amount: 3000 }],
+          },
+        ],
+      ]),
+    });
+    expect(result.days[0].activities[0].priceEstimate).toBeUndefined();
+    expect(result.days[0].activities[1].priceEstimate).toMatchObject({
+      min: 3000,
+      scope: "official-menu",
+      currency: "EUR",
+    });
+  });
+
+  it("bounds and redacts menu labels and amounts without sending URLs or lunch-only metadata", async () => {
+    const trip = fixture([stop("meal", { category: "food" })]);
+    await enrichMissingPrices(trip, {
+      privateValues: ["privatePerson"],
+      menuEvidence: new Map([
+        [
+          "google_meal",
+          {
+            sourceUrl: "https://official.example/menu",
+            currency: "JPY",
+            items: [
+              {
+                label: "Pasta traveler@example.test privatePerson https://public.example/menu",
+                amount: 1550,
+                lunchOnly: true,
+              },
+              { label: "", amount: 1000 },
+              { label: "Bad", amount: -1 },
+              { label: "Bad", amount: Number.NaN },
+              { label: "Bad", amount: 1.5 },
+              ...Array.from({ length: 20 }, (_, index) => ({
+                label: `Main ${index} ${"x".repeat(180)}`,
+                amount: 2000 + index,
+              })),
+            ],
+          },
+        ],
+      ]),
+    });
+    const menu = requestedItems()[0].menu!;
+    expect(menu.items).toHaveLength(12);
+    expect(menu.currency).toBe("JPY");
+    expect(
+      menu.items.every((item) => item.label.length <= 120 && Number.isSafeInteger(item.amount)),
+    ).toBe(true);
+    expect(menu.items[0]).toEqual({
+      label: "Pasta [email removed] [account value removed]",
+      amount: 1550,
+    });
+    const encoded = JSON.stringify(requestBody().messages);
+    for (const value of [
+      "official.example",
+      "public.example",
+      "traveler@example.test",
+      "privatePerson",
+      "lunchOnly",
+    ])
+      expect(encoded).not.toContain(value);
+  });
+
+  it.each([
+    { sourceUrl: "http://official.example/menu" },
+    { sourceUrl: "https://user:password@official.example/menu" },
+    { currency: "usd" },
+    { items: [{ label: "Invalid", amount: -1 }] },
+  ])(
+    "does not label generic estimates as sourced from invalid menu evidence: %j",
+    async (patch) => {
+      const trip = fixture([stop("meal", { category: "food" })]);
+      const result = await enrichMissingPrices(trip, {
+        menuEvidence: new Map([
+          [
+            "google_meal",
+            {
+              sourceUrl: "https://official.example/menu",
+              currency: "USD",
+              items: [{ label: "Main", amount: 1700 }],
+              ...patch,
+            },
+          ],
+        ]),
+      });
+      expect(requestedItems()[0]).not.toHaveProperty("menu");
+      expect(result.days[0].activities[0].priceEstimate).toMatchObject({
+        min: 1700,
+        scope: "city-category",
+      });
+      expect(result.days[0].activities[0].priceEstimate).not.toHaveProperty("sourceUrl");
+    },
+  );
+
+  it("uses the required canonical menu key and never attaches food menus to a non-food alias", async () => {
+    const trip = fixture([
+      stop("google", { category: "food" }),
+      stop("manual", { category: "food", googlePlaceId: null }),
+      stop("museum", { category: "museum" }),
+    ]);
+    const menu = {
+      sourceUrl: "https://official.example/menu",
+      currency: "EUR",
+      items: [{ label: "Main", amount: 1700 }],
+    };
+    const result = await enrichMissingPrices(trip, {
+      menuEvidence: new Map([
+        ["candidate_google", menu],
+        ["candidate_manual", menu],
+        ["google_museum", menu],
+      ]),
+    });
+    expect(requestedItems().map((item) => Boolean(item.menu))).toEqual([false, true, false]);
+    expect(result.days[0].activities[1].priceEstimate).toMatchObject({
+      scope: "official-menu",
+      currency: "EUR",
+    });
+    expect(result.days[0].activities[2].priceEstimate).toMatchObject({
+      scope: "city-category",
+      currency: "USD",
+    });
+  });
+
   it("sends independent same-category venue names in one batch and maps distinct returned amounts by alias", async () => {
     const independentSources = (provider: "user" | "geoapify") => [
       { provider, id: provider, url: null, retrievedAt: "2026-12-07T00:00:00Z" },

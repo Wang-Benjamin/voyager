@@ -56,6 +56,21 @@ function PriceEstimateNote({
     day: "numeric",
     timeZone: "UTC",
   }).format(new Date(estimate.estimatedAt));
+  if (estimate.scope === "official-menu" || estimate.scope === "official-website")
+    return (
+      <p className="price-estimate-note">
+        {money(estimateAmount(estimate), estimate.currency)} {estimate.currency} per{" "}
+        {activityPriceBasis(place, visitDate) === "person" ? "person" : "group"}.{" "}
+        {estimate.scope === "official-menu"
+          ? "Estimates one meal per person from the official menu. Tax and tip are not included in this estimate."
+          : "Estimate based on information from the official website."}{" "}
+        Generated {date}.{" "}
+        <a href={estimate.sourceUrl} target="_blank" rel="noopener noreferrer">
+          {estimate.scope === "official-menu" ? "View official menu" : "View official website"}{" "}
+          <ExternalLink size={13} aria-hidden="true" />
+        </a>
+      </p>
+    );
   return (
     <p className="price-estimate-note">
       {money(estimateAmount(estimate), estimate.currency)} {estimate.currency} per{" "}

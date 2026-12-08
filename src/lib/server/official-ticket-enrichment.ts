@@ -1,8 +1,13 @@
 import "server-only";
 import type { Activity, ActivityAlternative, Itinerary } from "../domain/schema";
-import { officialTicketQuoteSchema, type OfficialPriceKind } from "../domain/official-ticket-price";
+import {
+  officialTicketQuoteSchema,
+  type OfficialMenuEvidence,
+  type OfficialPriceKind,
+  type OfficialWebsiteEvidence,
+} from "../domain/official-ticket-price";
 import { googlePhotoPlaceIdSchema } from "../domain/place-photo";
-import { usableOfficialTicket } from "../domain/itinerary";
+import { minutes, usableOfficialTicket } from "../domain/itinerary";
 import { isDemo } from "./config";
 import { officialTicketPrice, type OfficialTicketPageCache } from "./official-ticket-price";
 
@@ -76,6 +81,8 @@ export async function enrichOfficialTicketPrices<T extends Itinerary>(
     requestId?: string;
     timeBudgetMs?: number;
     officialWebsites?: ReadonlyMap<string, string | null>;
+    menuEvidence?: Map<string, OfficialMenuEvidence>;
+    websiteEvidence?: Map<string, OfficialWebsiteEvidence>;
   } = {},
 ): Promise<T> {
   options.signal?.throwIfAborted();
@@ -84,12 +91,16 @@ export async function enrichOfficialTicketPrices<T extends Itinerary>(
   if (!Number.isFinite(suppliedBudget) || suppliedBudget <= 0) return trip;
   const quotes = new Map<string, Quote>();
   const missing = new Map<string, Lookup>();
+  const visitsOutsideLunch = new Set<string>();
   for (const day of trip.days) {
     for (const activity of day.activities) {
+      const start = minutes(activity.startTime);
       for (const place of [activity, ...(activity.alternatives ?? [])]) {
         const placeId = canonicalId(place);
         if (!placeId) continue;
         const kind = priceKind(place);
+        if (kind === "set-meal" && (start < 11 * 60 || start >= 15 * 60))
+          visitsOutsideLunch.add(placeId);
         const key = identity(placeId, day.date, kind);
         const existing = savedQuote(place, day.date);
         if (existing) quotes.set(key, existing);
@@ -126,6 +137,7 @@ export async function enrichOfficialTicketPrices<T extends Itinerary>(
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
   const pageCache: OfficialTicketPageCache = new Map();
+  const { menuEvidence, websiteEvidence } = options;
   let cursor = 0;
   try {
     await Promise.all(
@@ -141,6 +153,23 @@ export async function enrichOfficialTicketPrices<T extends Itinerary>(
                 pageCache,
                 ...(item.website !== undefined && { website: item.website }),
                 ...(item.kind && { kind: item.kind }),
+                ...(websiteEvidence &&
+                  item.priority === 0 && {
+                    onWebsiteEvidence: (evidence: OfficialWebsiteEvidence) => {
+                      if (!signal.aborted) websiteEvidence.set(item.placeId, evidence);
+                    },
+                  }),
+                ...(menuEvidence &&
+                  item.kind === "set-meal" &&
+                  item.priority === 0 && {
+                    onMenuEvidence: (evidence: OfficialMenuEvidence) => {
+                      if (signal.aborted) return;
+                      const items = visitsOutsideLunch.has(item.placeId)
+                        ? evidence.items.filter((price) => !price.lunchOnly)
+                        : evidence.items;
+                      if (items.length) menuEvidence.set(item.placeId, { ...evidence, items });
+                    },
+                  }),
               }),
               signal,
             );

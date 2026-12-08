@@ -21,17 +21,26 @@ test("shows stored meal prices immediately for the current activity and alternat
     place.costRange = null;
     place.priceLevel = null;
     place.costStatus = "unknown";
-    const amount = index ? 1500 : 2500;
-    place.officialTicket = {
-      amount,
-      currency: "CAD",
-      kind: "set-meal",
-      evidence: `Set lunch: CAD ${amount / 100} per person`,
-      sourceUrl: index ? alternativeSource : primarySource,
-      checkedAt: "2026-12-07T12:00:00Z",
-      visitDate: day.date,
-    };
   }
+  primary.officialTicket = {
+    amount: 2500,
+    currency: "CAD",
+    kind: "set-meal",
+    evidence: "Set lunch: CAD 25 per person",
+    sourceUrl: primarySource,
+    checkedAt: "2026-12-07T12:00:00Z",
+    visitDate: day.date,
+  };
+  alternative.priceEstimate = {
+    min: 1500,
+    max: 1500,
+    currency: "CAD",
+    basis: "person",
+    method: "ai",
+    scope: "official-menu",
+    sourceUrl: alternativeSource,
+    estimatedAt: "2026-12-07T12:00:00Z",
+  };
   const requests: string[] = [];
   const initialDraft = JSON.stringify(trip);
 
@@ -78,8 +87,11 @@ test("shows stored meal prices immediately for the current activity and alternat
   await page.getByRole("button", { name: `Options for ${primary.name}`, exact: true }).click();
   await page.getByRole("menuitem", { name: "Find an alternative", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "Choose an alternative" });
-  await expect(picker.getByText("Published set meal: CA$15.00 CAD per person")).toBeVisible();
-  await expect(picker.locator(`a[href="${alternativeSource}"]`)).toBeVisible();
+  await expect(picker.getByText("CA$30.00 menu estimate · group of 2")).toBeVisible();
+  await expect(picker.getByRole("link", { name: "View official menu" })).toHaveAttribute(
+    "href",
+    alternativeSource,
+  );
   await expect(picker.getByRole("button", { name: "Check official ticket price" })).toHaveCount(0);
   await expect(
     picker.getByRole("radio", { name: alternative.name, exact: true }),

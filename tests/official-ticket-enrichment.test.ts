@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultTripInput, makeDemoTrip } from "@/lib/domain/demo";
 import type { Activity, ActivityAlternative, Itinerary } from "@/lib/domain/schema";
 import type {
+  OfficialMenuEvidence,
   OfficialTicketPriceResult,
   OfficialTicketQuote,
+  OfficialWebsiteEvidence,
 } from "@/lib/domain/official-ticket-price";
 import { officialTicketPrice } from "@/lib/server/official-ticket-price";
 import { enrichOfficialTicketPrices } from "@/lib/server/official-ticket-enrichment";
@@ -151,6 +153,66 @@ describe("automatic official admission price enrichment", () => {
     const quote = result.days[0].activities[1].officialTicket;
     expect(result.days[0].activities[0].alternatives![0].officialTicket).toBe(quote);
     expect(result.days[0].activities[1].alternatives![0].officialTicket).toBe(quote);
+  });
+
+  it("keeps lunch-only menu evidence for midday visits and collects no menu estimate for a source-priced stop", async () => {
+    const evidence: OfficialMenuEvidence = {
+      sourceUrl: "https://official.example/menu",
+      currency: "CAD",
+      items: [
+        { label: "Lunch Prix Fixe", amount: 4800, lunchOnly: true },
+        { label: "Grilled salmon", amount: 3600 },
+      ],
+    };
+    vi.mocked(officialTicketPrice).mockImplementation(async (_id, _date, options) => {
+      options.onMenuEvidence?.(evidence);
+      return { status: "unavailable", website: "https://official.example/" };
+    });
+    const trip = fixture([
+      stop("midday", { category: "food", startTime: "12:00" }),
+      stop("evening", { category: "food", startTime: "18:00" }),
+      stop("source", {
+        category: "food",
+        startTime: "20:00",
+        costRange: { min: 3000, max: 4900, currency: "CAD" },
+      }),
+    ]);
+    const menuEvidence = new Map<string, OfficialMenuEvidence>();
+    expect(await enrichOfficialTicketPrices(trip, { menuEvidence })).toBe(trip);
+    expect(officialTicketPrice).toHaveBeenCalledTimes(3);
+    expect(menuEvidence).toEqual(
+      new Map([
+        ["google-midday", evidence],
+        ["google-evening", { ...evidence, items: [evidence.items[1]] }],
+      ]),
+    );
+  });
+
+  it("collects each missing-price place's website text on the same lookup across categories", async () => {
+    vi.mocked(officialTicketPrice).mockImplementation(async (id, _date, options) => {
+      const sourceUrl = `https://${id}.example/visit`;
+      options.onWebsiteEvidence?.({ sourceUrl, lines: [`Public visit information for ${id}.`] });
+      return { status: "unavailable", website: sourceUrl };
+    });
+    const trip = fixture([
+      stop("museum", { alternatives: [alternative("museum-alternative")] }),
+      stop("tour", { category: "other" }),
+      stop("meal", { category: "food" }),
+      stop("known", { category: "nature", priceLevel: "PRICE_LEVEL_FREE" }),
+    ]);
+    const websiteEvidence = new Map<string, OfficialWebsiteEvidence>();
+    expect(await enrichOfficialTicketPrices(trip, { websiteEvidence })).toBe(trip);
+    expect(officialTicketPrice).toHaveBeenCalledTimes(5);
+    expect([...websiteEvidence.keys()]).toEqual([
+      "google-museum",
+      "google-museum-alternative",
+      "google-tour",
+      "google-meal",
+    ]);
+    expect(websiteEvidence.get("google-museum-alternative")).toEqual({
+      sourceUrl: "https://google-museum-alternative.example/visit",
+      lines: ["Public visit information for google-museum-alternative."],
+    });
   });
   it("verifies each visit date but passes one request-owned page cache across dates", async () => {
     const trip = fixture();

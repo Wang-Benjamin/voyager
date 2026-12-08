@@ -111,6 +111,134 @@ describe("activity details", () => {
     await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
   });
 
+  it("explains a representative official-menu meal estimate and links its source without exposing alternatives", async () => {
+    const { trip, activity } = fixture();
+    trip.input.currency = "USD";
+    const priced: Activity = {
+      ...activity,
+      category: "food",
+      cost: null,
+      costRange: null,
+      priceLevel: null,
+      costStatus: "unknown",
+      priceEstimate: {
+        ...estimate,
+        min: 1800,
+        max: 1800,
+        basis: "person",
+        scope: "official-menu",
+        sourceUrl: "https://restaurant.example/menu",
+      },
+    };
+    render(<ActivityDetails activity={priced} trip={trip} onClose={vi.fn()} />);
+    expect(screen.getByText("$36.00 menu estimate · group of 2", { exact: true })).toBeTruthy();
+    expect(
+      screen.getByText(
+        /\$18.00 USD per person. Estimates one meal per person from the official menu/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/Tax and tip are not included in this estimate/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View official menu" }).getAttribute("href")).toBe(
+      "https://restaurant.example/menu",
+    );
+    expect(screen.queryByText(/Rough estimate for/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /alternative/i })).toBeNull();
+    await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
+    expect(mocks.api.mock.calls[0][0]).toBe("places/details");
+  });
+
+  it.each(["person", "group"] as const)(
+    "shows an official-website %s estimate with its source and scope explanation",
+    async (basis) => {
+      const { trip, activity } = fixture();
+      trip.input.currency = "USD";
+      const priced: Activity = {
+        ...activity,
+        category: "nature",
+        cost: null,
+        costRange: null,
+        priceLevel: null,
+        costStatus: "unknown",
+        priceEstimate: {
+          ...estimate,
+          min: 1800,
+          max: 1800,
+          basis,
+          scope: "official-website",
+          sourceUrl: "https://activity.example/prices",
+        },
+      };
+      render(<ActivityDetails activity={priced} trip={trip} onClose={vi.fn()} />);
+      expect(
+        screen.getByText(
+          `${basis === "person" ? "$36.00" : "$18.00"} website estimate · group of 2`,
+          { exact: true },
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(/Estimate based on information from the official website/).textContent,
+      ).toContain(`USD per ${basis}`);
+      expect(screen.getByRole("link", { name: "View official website" }).getAttribute("href")).toBe(
+        "https://activity.example/prices",
+      );
+      expect(screen.queryByText(/Rough estimate for/)).toBeNull();
+      expect(screen.queryByText(/Tax and tip/)).toBeNull();
+      await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
+      expect(mocks.api.mock.calls[0][0]).toBe("places/details");
+    },
+  );
+
+  it.each(["official-menu", "official-website"] as const)(
+    "keeps an exact official set meal ahead of a stored %s estimate",
+    async (scope) => {
+      const { trip, activity } = fixture();
+      trip.input.currency = "USD";
+      const priced: Activity = {
+        ...activity,
+        category: "food",
+        cost: null,
+        costRange: null,
+        priceLevel: null,
+        costStatus: "unknown",
+        priceEstimate: {
+          ...estimate,
+          min: 1800,
+          max: 1800,
+          basis: "person",
+          scope,
+          sourceUrl: "https://restaurant.example/menu",
+        },
+        officialTicket: {
+          amount: 2200,
+          currency: "USD",
+          evidence: "Set meal USD 22 per person.",
+          sourceUrl: "https://restaurant.example/set-meal",
+          checkedAt: estimate.estimatedAt,
+          visitDate: trip.days[0].date,
+          kind: "set-meal",
+        },
+      };
+      render(
+        <ActivityDetails
+          activity={priced}
+          trip={trip}
+          visitDate={trip.days[0].date}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(
+        screen.getByText("$44.00 official set meal · group of 2", { exact: true }),
+      ).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "View official menu" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "View official website" })).toBeNull();
+      expect(
+        screen.getByRole("link", { name: "View official price source" }).getAttribute("href"),
+      ).toBe("https://restaurant.example/set-meal");
+      expect(screen.queryByText(/Tax and tip are not included in this estimate/)).toBeNull();
+      await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
+    },
+  );
+
   it("keeps stored alternative prices and their estimate explanations out of the details view", async () => {
     const { trip, activity } = fixture();
     const alternative = {

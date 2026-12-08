@@ -50,6 +50,10 @@ import { fitPlaceSchedule } from "./place-schedule";
 import { activityRecommendations } from "./activity-recommendations";
 import { enrichMissingPrices } from "./price-estimates";
 import { enrichOfficialTicketPrices } from "./official-ticket-enrichment";
+import type {
+  OfficialMenuEvidence,
+  OfficialWebsiteEvidence,
+} from "../domain/official-ticket-price";
 import {
   coffeeGoal,
   replaceCoffeeGoal,
@@ -672,15 +676,21 @@ async function buildTrip(input: TripInput, options: GenerationOptions = {}): Pro
       ? undefined
       : Math.max(1, options.deadlineAt - performance.now() - 1500);
   const remaining = remainingPriceTime();
+  const menuEvidence = new Map<string, OfficialMenuEvidence>();
+  const websiteEvidence = new Map<string, OfficialWebsiteEvidence>();
   const priced = await enrichOfficialTicketPrices(itinerary, {
     signal: options.signal,
     requestId: options.requestId,
     timeBudgetMs: remaining === undefined ? 18000 : Math.min(18000, Math.max(0, remaining - 8000)),
     officialWebsites: collection.officialWebsites,
+    menuEvidence,
+    websiteEvidence,
   });
   return enrichMissingPrices(priced, {
     ...options,
     timeBudgetMs: remainingPriceTime(),
+    menuEvidence,
+    websiteEvidence,
   });
 }
 export async function generateTrip(

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { pruneTransferModes } from "./commute";
-import { officialTicketQuoteSchema } from "./official-ticket-price";
+import { officialPriceSourceUrlSchema, officialTicketQuoteSchema } from "./official-ticket-price";
 
 export const currencies = [
   "USD",
@@ -113,18 +113,48 @@ export const priceLevelSchema = z.enum([
   "PRICE_LEVEL_EXPENSIVE",
   "PRICE_LEVEL_VERY_EXPENSIVE",
 ]);
+const priceEstimateFields = {
+  min: z.number().int().nonnegative().max(1000000000),
+  max: z.number().int().nonnegative().max(1000000000),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  estimatedAt: z.iso.datetime(),
+  method: z.literal("ai"),
+};
 export const priceEstimateSchema = z
-  .object({
-    min: z.number().int().nonnegative().max(1000000000),
-    max: z.number().int().nonnegative().max(1000000000),
-    currency: z.string().regex(/^[A-Z]{3}$/),
-    basis: z.enum(["person", "group"]),
-    estimatedAt: z.iso.datetime(),
-    method: z.literal("ai"),
-    scope: z.literal("city-category"),
-  })
-  .strict()
-  .refine((estimate) => estimate.max >= estimate.min, "Invalid AI price estimate range.");
+  .discriminatedUnion("scope", [
+    z
+      .object({
+        ...priceEstimateFields,
+        basis: z.enum(["person", "group"]),
+        scope: z.literal("city-category"),
+      })
+      .strict(),
+    z
+      .object({
+        ...priceEstimateFields,
+        basis: z.literal("person"),
+        scope: z.literal("official-menu"),
+        sourceUrl: officialPriceSourceUrlSchema,
+      })
+      .strict(),
+    z
+      .object({
+        ...priceEstimateFields,
+        basis: z.enum(["person", "group"]),
+        scope: z.literal("official-website"),
+        sourceUrl: officialPriceSourceUrlSchema,
+      })
+      .strict(),
+  ])
+  .refine((estimate) => estimate.max >= estimate.min, "Invalid AI price estimate range.")
+  .refine(
+    (estimate) => estimate.scope !== "official-menu" || estimate.min === estimate.max,
+    "A menu estimate must be one per-person amount.",
+  )
+  .refine(
+    (estimate) => estimate.scope !== "official-website" || estimate.min === estimate.max,
+    "A website estimate must be one amount.",
+  );
 export const activityPlaceSchema = z
   .object({
     name: z.string().trim().min(1, "Name the activity.").max(160),

@@ -228,10 +228,29 @@ export function AlternativePicker({
                       </p>
                     ) : null}
                     {activityPriceSource(alternative, day?.date) === "ai" ? (
-                      <p className="field-hint">
-                        Rough estimate based on the city and activity category. Verify current venue
-                        prices.
-                      </p>
+                      alternative.priceEstimate?.scope === "official-menu" ||
+                      alternative.priceEstimate?.scope === "official-website" ? (
+                        <p className="field-hint">
+                          {alternative.priceEstimate.scope === "official-menu"
+                            ? "Estimates one meal per person from the official menu. Tax and tip are not included in this estimate."
+                            : "Estimate based on information from the official website."}{" "}
+                          <a
+                            href={alternative.priceEstimate.sourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {alternative.priceEstimate.scope === "official-menu"
+                              ? "View official menu"
+                              : "View official website"}{" "}
+                            <ExternalLink size={13} aria-hidden="true" />
+                          </a>
+                        </p>
+                      ) : (
+                        <p className="field-hint">
+                          Rough estimate based on the city and activity category. Verify current
+                          venue prices.
+                        </p>
+                      )
                     ) : null}
                     {unavailable ? (
                       <p id={`${id}-unavailable`} className="alternative-pick-unavailable">

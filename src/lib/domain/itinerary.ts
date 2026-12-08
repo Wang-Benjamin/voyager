@@ -157,7 +157,11 @@ export function activityCostLabel(
     source === "official"
       ? ` official ${officialPriceLabel(activity.officialTicket?.kind)}`
       : source === "ai"
-        ? " estimate"
+        ? activity.priceEstimate?.scope === "official-menu"
+          ? " menu estimate"
+          : activity.priceEstimate?.scope === "official-website"
+            ? " website estimate"
+            : " estimate"
         : source === "estimated" || (source === "source" && activity.costRange)
           ? " est."
           : "";
